@@ -151,10 +151,15 @@ def skill_dirs(args, harness_name):
         dirs = [os.path.expanduser(d) for d in args.skills_dir]
     else:
         probe = KNOWN.get(harness_name.lower(), {})
-        dirs = probe.get("skills") or [
-            os.path.join(HOME, ".agents", "skills"),
-            os.path.join(HOME, ".claude", "skills"),
-        ]
+        if probe and "skills" not in probe:
+            # A known harness without the skills concept must not inherit
+            # another harness's directory.
+            dirs = []
+        else:
+            dirs = probe.get("skills") or [
+                os.path.join(HOME, ".agents", "skills"),
+                os.path.join(HOME, ".claude", "skills"),
+            ]
     return [d for d in dirs if os.path.isdir(d)]
 
 
@@ -189,10 +194,16 @@ def agent_dirs(args, harness_name):
         dirs = [os.path.expanduser(d) for d in args.agents_dir]
     else:
         probe = KNOWN.get(harness_name.lower(), {})
-        dirs = probe.get("agents") or [
-            os.path.join(HOME, ".agents", "agents"),
-            os.path.join(HOME, ".claude", "agents"),
-        ]
+        if probe and "agents" not in probe:
+            # A known harness without the agents concept must not inherit
+            # another harness's directory: a codex record naming Claude's
+            # subagents would claim loads that never happened.
+            dirs = []
+        else:
+            dirs = probe.get("agents") or [
+                os.path.join(HOME, ".agents", "agents"),
+                os.path.join(HOME, ".claude", "agents"),
+            ]
     return [d for d in dirs if os.path.isdir(d)]
 
 
