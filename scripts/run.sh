@@ -65,6 +65,17 @@ fi
 mkdir -p "$WORK_DIR"
 EVALS="$WORK_DIR/evals"
 
+# A failed preparation must not leave a half-run behind: verify.sh treats the
+# newest work/ directory as a run, and an empty one would shadow real runs.
+cleanup_failed() {
+  [ -d "$WORK_DIR" ] || return 0
+  if [ ! -f "$WORK_DIR/base.json" ]; then
+    echo "== preparation failed: removing $WORK_DIR" >&2
+    rm -rf "$WORK_DIR"
+  fi
+}
+trap cleanup_failed EXIT INT TERM
+
 echo "== eval run: $RUN_ID"
 echo "   model:   $MODEL"
 echo "   harness: $HARNESS $VERSION"
