@@ -180,17 +180,29 @@ for cells in snapshot_rows(pathlib.Path(src, "environment", "subagents.md")):
     })
 
 # MCP servers and plugins are written into harness.md by snapshot_env.py as
-# one comma-separated line each. The record promises them as lists, so they
-# are parsed here instead of being left empty while the data sits next to it.
+# one comma-separated line each. MCP servers are plain names; the schema
+# wants plugins as objects, and the snapshot prints them as "name [version]"
+# strings (zcode enriches names with the installed version) — a trailing
+# version-like token moves into `version`, everything else is the name.
 if env.is_file():
     text = env.read_text(encoding="utf-8")
-    for pat, key in ((r"- MCP servers \(names\): (.+)", "mcp_servers"),
-                     (r"- Plugins \(enabled\): (.+)", "plugins")):
-        m = re.search(pat, text)
-        if m and m.group(1).strip() not in ("none", ""):
-            rec["agent_config"][key] = [
-                p.strip() for p in m.group(1).split(",") if p.strip()
-            ]
+    m = re.search(r"- MCP servers \(names\): (.+)", text)
+    if m and m.group(1).strip() not in ("none", ""):
+        rec["agent_config"]["mcp_servers"] = [
+            p.strip() for p in m.group(1).split(",") if p.strip()
+        ]
+    m = re.search(r"- Plugins \(enabled\): (.+)", text)
+    if m and m.group(1).strip() not in ("none", ""):
+        plugins = []
+        for item in m.group(1).split(","):
+            item = item.strip()
+            if not item:
+                continue
+            name, _, ver = item.rpartition(" ")
+            if not (name and re.search(r"\d", ver)):
+                name, ver = item, ""
+            plugins.append({"name": name, "version": ver, "enabled": True})
+        rec["agent_config"]["plugins"] = plugins
 
 rec["model"]["model_discrepancy"] = False
 rec["method"]["measured_by"] = "separate verification session"

@@ -54,9 +54,9 @@ KNOWN = {
     "opencode": {
         "config": os.path.join(HOME, ".config", "opencode", "opencode.json"),
         "bin": "opencode",
-        "skills": [os.path.join(HOME, ".config", "opencode", "skill"),
+        "skills": [os.path.join(HOME, ".config", "opencode", "skills"),
                    os.path.join(HOME, ".agents", "skills")],
-        "agents": [os.path.join(HOME, ".config", "opencode", "agent"),
+        "agents": [os.path.join(HOME, ".config", "opencode", "agents"),
                    os.path.join(HOME, ".agents", "agents")],
     },
     "claude": {
@@ -85,6 +85,7 @@ KNOWN = {
         # probe, so detection is by the directory, version via the binary.
         "home": os.environ.get("DSH_HOME") or os.path.join(HOME, ".dsh"),
         "bin": "dsh",
+        "skills": [os.path.join(HOME, ".dsh", "skills")],
     },
 }
 
@@ -153,7 +154,11 @@ def skill_dirs(args, harness_name):
 def skills(env_dir, dirs):
     rows = []
     for base in dirs:
-        for md in sorted(glob.glob(os.path.join(base, "*", "SKILL.md"))):
+        # Hidden containers too: codex ships built-in skills as
+        # skills/.system/<name>/SKILL.md — one level deeper than user skills.
+        for md in sorted(glob.glob(os.path.join(base, "*", "SKILL.md"))
+                         + glob.glob(os.path.join(base, ".*", "SKILL.md"))
+                         + glob.glob(os.path.join(base, ".*", "*", "SKILL.md"))):
             name = os.path.basename(os.path.dirname(md))
             rows.append((base, name, sha12(md)))
     lines = [
@@ -232,7 +237,13 @@ def harness_version(name):
     if probe.get("bin") and shutil.which(probe["bin"]):
         out = run([probe["bin"], "--version"])
         if out:
-            return out.splitlines()[0]
+            first = out.splitlines()[0]
+            # `opencode --version` prints "opencode v2.3.2": drop the leading
+            # binary name so the harness line does not repeat it.
+            bin_name = probe["bin"]
+            if first.lower().startswith(bin_name.lower() + " "):
+                first = first[len(bin_name) + 1:]
+            return first
     return ""
 
 
@@ -293,15 +304,19 @@ def probe_config_toml(path):
     if isinstance(plugins, dict):
         for name, val in plugins.items():
             if isinstance(val, dict) and val.get("enabled") is True:
-                plugin_names.append(str(name))
-    return mcp_names, sorted(plugin_names)
+                # Same display name as the JSON branch: drop the @runtime part.
+                plugin_names.append(str(name).partition("@")[0])
+    return mcp_names, sorted(set(plugin_names))
 
 
 def probe_config_toml_regex(path):
     """Section-header parse of a TOML config for pre-3.11 interpreters.
 
-    Reads `[mcp_servers.<name>]` headers and `[plugins."<name>"]` headers
-    followed by `enabled = true`. Enough for names, nothing more.
+    Reads `[mcp_servers.<name>]` and `[plugins."<name>"]` headers followed by
+    `enabled = true`. Semantics match the tomllib branch: a header may carry a
+    trailing comment, an unquoted dotted header is a subtable
+    (`[mcp_servers.srv.env]` names the server `srv`), and plugin names lose
+    their `@runtime` part. Enough for names, nothing more.
     """
     mcp_names, plugin_names = [], []
     try:
@@ -313,13 +328,15 @@ def probe_config_toml_regex(path):
     for line in lines:
         s = line.strip()
         if s.startswith("["):
-            m = re.match(r'^\[mcp_servers\.(?:"([^"]+)"|([^\]]+))\]$', s)
+            m = re.match(
+                r'^\[mcp_servers\.(?:"([^"]+)"|([^\]"\[]+))\]\s*(?:#.*)?$', s)
             if m:
-                mcp_names.append(m.group(1) or m.group(2))
-            m = re.match(r'^\[plugins\."([^"]+)"\]$', s)
-            section = m.group(1) if m else None
+                mcp_names.append((m.group(1) or m.group(2).split(".")[0]).strip())
+            m = re.match(
+                r'^\[plugins\.(?:"([^"]+)"|([^\]"\[]+))\]\s*(?:#.*)?$', s)
+            section = (m.group(1) or m.group(2)).partition("@")[0] if m else None
             continue
-        if section and s == "enabled = true":
+        if section and re.match(r'^enabled\s*=\s*true(?:\s+#.*)?$', s):
             plugin_names.append(section)
             section = None
     return sorted(set(mcp_names)), sorted(set(plugin_names))

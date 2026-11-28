@@ -26,12 +26,25 @@ detect_harness() {
   if [ -n "${OPENCODE:-}" ]; then echo "opencode"; return; fi
   if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then echo "claude"; return; fi
   # Harnesses without session env markers: detect by their config/home
-  # directory. Keep in sync with snapshot_env.py KNOWN. These checks are
-  # machine-level, not session-level — on a machine with several harnesses
+  # directory. This mirrors snapshot_env.py KNOWN exactly — config/plist
+  # files first in KNOWN order, then home dirs — so the two entry points
+  # cannot record different harness names for the same machine. These checks
+  # are machine-level, not session-level: on a machine with several harnesses
   # installed they can guess wrong; RUN.md tells the agent to pass --harness.
-  for pair in "codex:$HOME/.codex" "pi:$HOME/.pi/agent" "dsh:${DSH_HOME:-$HOME/.dsh}"; do
-    name="${pair%%:*}"; dir="${pair#*:}"
-    if [ -d "$dir" ]; then echo "$name"; return; fi
+  for pair in "zcode:$HOME/.zcode/cli/config.json" \
+              "zcode:/Applications/ZCode.app/Contents/Info.plist" \
+              "opencode:$HOME/.config/opencode/opencode.json" \
+              "claude:$HOME/.claude.json" \
+              "codex:$HOME/.codex/config.toml" \
+              "pi:$HOME/.pi/agent/settings.json"; do
+    if [ -f "${pair#*:}" ]; then echo "${pair%%:*}"; return; fi
+  done
+  for pair in "opencode:$HOME/.config/opencode" \
+              "claude:$HOME/.claude" \
+              "codex:$HOME/.codex" \
+              "pi:$HOME/.pi/agent" \
+              "dsh:${DSH_HOME:-$HOME/.dsh}"; do
+    if [ -d "${pair#*:}" ]; then echo "${pair%%:*}"; return; fi
   done
   echo "unknown"
 }
