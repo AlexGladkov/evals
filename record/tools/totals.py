@@ -132,7 +132,7 @@ def r1(x):
 
 
 def check_run(path):
-    data = json.loads((path / "run.json").read_text())
+    data = json.loads((path / "run.json").read_text(encoding="utf-8"))
     tasks = data.get("tasks", [])
     errs, unver = [], []
     if not tasks:

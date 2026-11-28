@@ -94,7 +94,7 @@ def main():
     if not args:
         print(__doc__)
         return 2
-    schema = json.loads(SCHEMA_PATH.read_text())
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     totals = load_totals()
     if args[0] == "--all":
         records = REPO_ROOT / "records"
@@ -109,7 +109,7 @@ def main():
     for run in roots:
         print(f"== {run.name}")
         try:
-            record = json.loads((run / "run.json").read_text())
+            record = json.loads((run / "run.json").read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as e:
             print(f"  FAIL cannot read run.json: {e}")
             bad += 1
