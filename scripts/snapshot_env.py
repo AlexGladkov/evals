@@ -37,8 +37,10 @@ import subprocess
 import sys
 
 HOME = os.path.expanduser("~")
+# expanduser before abspath: "~/dsh" must mean $HOME/dsh, not <cwd>/~/dsh;
 # abspath: a relative $DSH_HOME must not leak into the record as a relative path
-DSH_HOME_DIR = os.path.abspath(os.environ.get("DSH_HOME") or os.path.join(HOME, ".dsh"))
+DSH_HOME_DIR = os.path.abspath(os.path.expanduser(
+    os.environ.get("DSH_HOME") or os.path.join(HOME, ".dsh")))
 DSH_DEFAULT_DIR = os.path.join(HOME, ".dsh")
 
 
