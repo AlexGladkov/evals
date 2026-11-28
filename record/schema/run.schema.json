@@ -1,0 +1,219 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "evals run record",
+  "type": "object",
+  "required": ["run_id", "date", "harness", "model", "agent_config", "fixture", "tasks", "summary", "method"],
+  "additionalProperties": false,
+  "properties": {
+    "run_id": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9.-]+$" },
+    "date": { "type": "string", "format": "date" },
+    "harness": {
+      "type": "object",
+      "required": ["name", "version_declared", "version_observed"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "version_declared": { "type": "string" },
+        "version_observed": { "type": "string" },
+        "os": { "type": "string" },
+        "build_jdk": { "type": "string" },
+        "android_sdk": { "type": "string" }
+      }
+    },
+    "model": {
+      "type": "object",
+      "required": ["declared", "observed", "model_discrepancy"],
+      "additionalProperties": false,
+      "properties": {
+        "declared": { "type": "string" },
+        "observed": { "type": "string" },
+        "provider": { "type": "string" },
+        "thinking": { "type": "string" },
+        "temperature": { "type": ["number", "string", "null"] },
+        "model_discrepancy": { "type": "boolean" },
+        "discrepancy_note": { "type": "string" }
+      }
+    },
+    "agent_config": {
+      "type": "object",
+      "required": ["global_rules_hash", "skills", "subagents", "mcp_servers", "plugins"],
+      "additionalProperties": false,
+      "properties": {
+        "global_rules_hash": { "type": "string" },
+        "global_rules_file": { "type": "string" },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "used"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string" },
+              "hash": { "type": "string" },
+              "used": { "type": "boolean" }
+            }
+          }
+        },
+        "subagents": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "model", "used"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string" },
+              "model": { "type": "string" },
+              "thought_level": { "type": "string" },
+              "hash": { "type": "string" },
+              "used": { "type": "boolean" }
+            }
+          }
+        },
+        "mcp_servers": { "type": "array", "items": { "type": "string" } },
+        "plugins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "version", "enabled"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string" },
+              "version": { "type": "string" },
+              "enabled": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    "fixture": {
+      "type": "object",
+      "required": ["repo", "base_commit"],
+      "additionalProperties": false,
+      "properties": {
+        "repo": { "type": "string" },
+        "base_commit": { "type": "string" },
+        "task_specs_hash": { "type": "string" },
+        "checks_hash": { "type": "string" }
+      }
+    },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "branch", "commit", "gate", "score_percent", "verdict"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "language": { "type": "string" },
+          "attempt": { "type": "integer", "minimum": 1 },
+          "branch": { "type": "string" },
+          "commit": { "type": "string" },
+          "usage": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "wall_time_seconds": { "type": "number", "minimum": 0 },
+              "input_tokens": { "type": "integer", "minimum": 0 },
+              "output_tokens": { "type": "integer", "minimum": 0 },
+              "cost_usd": { "type": "number", "minimum": 0 },
+              "output_tokens_per_second": { "type": "number", "minimum": 0 }
+            }
+          },
+          "gate": {
+            "type": "object",
+            "required": ["build", "tests"],
+            "additionalProperties": false,
+            "properties": {
+              "build": { "type": "boolean" },
+              "tests": { "type": "boolean" },
+              "regression": { "type": "boolean" }
+            }
+          },
+          "mechanical": {
+            "type": "object",
+            "required": ["passed", "total"],
+            "additionalProperties": false,
+            "properties": {
+              "passed": { "type": "integer", "minimum": 0 },
+              "total": { "type": "integer", "minimum": 0 },
+              "failed": { "type": "array", "items": { "type": "string" } }
+            }
+          },
+          "behaviour": {
+            "type": "object",
+            "required": ["passed", "total"],
+            "additionalProperties": false,
+            "properties": {
+              "passed": { "type": "integer", "minimum": 0 },
+              "total": { "type": "integer", "minimum": 0 },
+              "failed": { "type": "array", "items": { "type": "string" } }
+            }
+          },
+          "score_formula": { "type": "string" },
+          "score_percent": { "type": "number", "minimum": 0, "maximum": 100 },
+          "verdict": { "type": "string", "enum": ["pass", "partial", "fail", "not_verified"] },
+          "findings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["severity", "what"],
+              "additionalProperties": false,
+              "properties": {
+                "severity": { "type": "string", "enum": ["P1", "P2", "P3"] },
+                "what": { "type": "string" },
+                "evidence": { "type": "string" }
+              }
+            }
+          },
+          "penalties": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["what"],
+              "additionalProperties": false,
+              "properties": {
+                "what": { "type": "string" },
+                "why": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["overall_percent", "gates_passed", "tasks_total"],
+      "additionalProperties": false,
+      "properties": {
+        "overall_percent": { "type": "number", "minimum": 0, "maximum": 100 },
+        "coding_percent": { "type": "number", "minimum": 0, "maximum": 100 },
+        "architecture_percent": { "type": "number", "minimum": 0, "maximum": 100 },
+        "gates_passed": { "type": "integer", "minimum": 0 },
+        "tasks_total": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "method": {
+      "type": "object",
+      "required": ["checks_source", "measured_by", "contamination"],
+      "additionalProperties": false,
+      "properties": {
+        "checks_source": { "type": "string" },
+        "measured_by": { "type": "string" },
+        "contamination": {
+          "type": "object",
+          "required": ["read_checks_during_run", "valid_as_exam"],
+          "additionalProperties": false,
+          "properties": {
+            "read_checks_during_run": { "type": "boolean" },
+            "when": { "type": "string" },
+            "valid_as_exam": { "type": "boolean" },
+            "note": { "type": "string" }
+          }
+        },
+        "report_claims_verified": { "type": "boolean" },
+        "unverified_claims": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

@@ -12,6 +12,12 @@ local.properties
 
 # Run results (генерируются, в репо не храним)
 runs/
+records/
+work/
+tmp/
+
+# Vendored toolchain (scripts/pin-jdk.sh)
+vendor/
 
 # Secrets на всякий случай
 *.jks

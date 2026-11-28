@@ -1,0 +1,85 @@
+{
+  "run_id": "2026-01-01-model-name-harness-1.0",
+  "date": "2026-01-01",
+  "harness": {
+    "name": "harness name",
+    "version_declared": "what the owner said",
+    "version_observed": "what the harness metadata says",
+    "os": "OS version and architecture",
+    "build_jdk": "JDK vendor and version",
+    "android_sdk": "platforms and build-tools"
+  },
+  "model": {
+    "declared": "model as declared by the run owner",
+    "observed": "model id as seen in harness logs",
+    "provider": "provider",
+    "thinking": "thinking level if configurable",
+    "temperature": null,
+    "model_discrepancy": false
+  },
+  "agent_config": {
+    "global_rules_hash": "sha256 of the instruction file, or empty if none",
+    "global_rules_file": "path or identifier of the instruction file",
+    "skills": [
+      { "name": "skill-name", "hash": "hash of SKILL.md", "used": false }
+    ],
+    "subagents": [
+      {
+        "name": "subagent-name",
+        "model": "model of the subagent",
+        "thought_level": "level if configurable",
+        "hash": "hash of the definition file",
+        "used": false
+      }
+    ],
+    "mcp_servers": ["names only, no URLs with tokens"],
+    "plugins": [
+      { "name": "plugin-name", "version": "1.0.0", "enabled": true }
+    ]
+  },
+  "fixture": {
+    "repo": "repository of the exam fixture",
+    "base_commit": "commit hash of the base",
+    "task_specs_hash": "hash of tasks/ by the canonical command",
+    "checks_hash": "hash of checks/ by the canonical command"
+  },
+  "tasks": [
+    {
+      "id": "C1",
+      "title": "task title",
+      "branch": "task/c1",
+      "commit": "commit hash of the task branch head",
+      "gate": { "build": true, "tests": true, "regression": true },
+      "mechanical": { "passed": 0, "total": 0, "failed": [] },
+      "behaviour": { "passed": 0, "total": 0, "failed": [] },
+      "score_formula": "(mechanical + behaviour) / 2",
+      "score_percent": 0,
+      "verdict": "pass",
+      "findings": [
+        { "severity": "P2", "what": "what is wrong", "evidence": "file:line or command" }
+      ],
+      "penalties": [
+        { "what": "what the rubric penalises", "why": "quote or rule of the exam" }
+      ]
+    }
+  ],
+  "summary": {
+    "overall_percent": 0,
+    "coding_percent": 0,
+    "architecture_percent": 0,
+    "gates_passed": 0,
+    "tasks_total": 0
+  },
+  "method": {
+    "checks_source": "where the rubric came from",
+    "measured_by": "who measured: separate session, which model",
+    "contamination": {
+      "read_checks_during_run": false,
+      "when": "",
+      "valid_as_exam": true,
+      "note": "how the logs were scanned"
+    },
+    "report_claims_verified": false,
+    "unverified_claims": []
+  }
+}
