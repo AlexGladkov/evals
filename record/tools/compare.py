@@ -17,6 +17,7 @@ Exit 1 when no readable records were found.
 import argparse
 import html
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -73,7 +74,15 @@ def id_key(tid):
 
 
 def num(x):
-    return x if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+    """A finite plain number, else None: JSON NaN/Infinity and oversized ints
+    must render as "—", never as a wrong bar (totals cannot catch a NaN
+    summary — every comparison with it is False) or a crash."""
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        return None
+    try:
+        return x if math.isfinite(x) else None
+    except OverflowError:
+        return None
 
 
 def frac(blk):
@@ -105,7 +114,14 @@ def esc(s):
 
 
 def extract(run_id, data):
-    contam = (data.get("method") or {}).get("contamination") or {}
+    method = data.get("method") or {}
+    contam = method.get("contamination") if isinstance(method, dict) else None
+    if contam is None:
+        # No contamination block: assume a valid exam (the schema default),
+        # but say so — a silent assumption must stay visible somewhere.
+        print(f"compare: {run_id}: no method.contamination block, "
+              "assumed a valid exam", file=sys.stderr)
+        contam = {}
     flag = contam.get("valid_as_exam")
     if flag is None or flag is True:
         valid = True
@@ -153,7 +169,15 @@ def extract(run_id, data):
 
 
 def load_runs(records_dir):
-    runs = []
+    """Read every record; return (runs, skipped, unverified).
+
+    skipped: [(dir name, reason)] — a malformed run.json or a record
+    totals.py rejects (section 9.1: only verified numbers are charted).
+    unverified: [dir name] — totals accepted the record but could not
+    machine-check the score formula ("unverifiable" is allowed by the
+    record format, README section 3; the chart just says so).
+    """
+    runs, skipped, unverified = [], [], []
     for d in sorted(records_dir.iterdir()):
         rf = d / "run.json"
         if not d.is_dir() or not rf.is_file():
@@ -161,20 +185,24 @@ def load_runs(records_dir):
         try:
             data = json.loads(rf.read_text(encoding="utf-8"))
             run = extract(d.name, data)
-            errs, _unver, _comp = totals.check_run(d)
-        except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
-            print(f"compare: skip {d.name}: malformed run.json "
-                  f"({e.__class__.__name__}: {e})", file=sys.stderr)
+            errs, unver, _comp = totals.check_run(d)
+        except (OSError, ValueError, ArithmeticError, TypeError,
+                KeyError, AttributeError) as e:
+            reason = f"malformed run.json ({e.__class__.__name__}: {e})"
+            skipped.append((d.name, reason))
+            print(f"compare: skip {d.name}: {reason}", file=sys.stderr)
             continue
         if errs:
-            # Section 9.1: only totals-verified records are charted; a record
-            # totals.py rejects must not appear as trusted numbers.
-            print(f"compare: skip {d.name}: fails record/tools/totals.py "
-                  f"({errs[0]})", file=sys.stderr)
+            skipped.append((d.name, f"fails record/tools/totals.py ({errs[0]})"))
+            print(f"compare: skip {d.name}: {skipped[-1][1]}", file=sys.stderr)
             continue
+        if unver:
+            unverified.append(d.name)
+            print(f"compare: {d.name}: score formula unverifiable by "
+                  "totals.py, charted as-is", file=sys.stderr)
         runs.append(run)
     runs.sort(key=lambda r: (r["date"], r["run_id"]))
-    return runs
+    return runs, skipped, unverified
 
 
 def col(run, value, title):
@@ -202,7 +230,7 @@ def block(runs, title, getter, titles, cls="block", style="", caps=None):
             f'{chart(runs, getter, titles)}{cap}</div>')
 
 
-def build_html(runs, all_task_ids):
+def build_html(runs, all_task_ids, skipped, unverified):
     for i, r in enumerate(runs):
         r["color"] = PALETTE[i % len(PALETTE)]
     first, last = esc(runs[0]["date"] or "?"), esc(runs[-1]["date"] or "?")
@@ -220,13 +248,25 @@ def build_html(runs, all_task_ids):
         return f'{r["run_id"]} · {r["date"]}{extra}'
 
     invalid = [r for r in runs if not r["valid_as_exam"]]
-    notes = ""
+    notes = []
+    if skipped:
+        # A saved comparison.html must not look complete when records were
+        # dropped: every skip is listed in the file itself, not only in stderr.
+        items = "".join(f"<li><code>{esc(n)}</code> — {esc(r)}</li>" for n, r in skipped)
+        notes.append(f'<div class="note">На график не попали '
+                     f'(числа не подтверждены):<ul>{items}</ul></div>')
     if invalid:
         items = "".join(
             f"<li>{esc(r['run_id'])} — не экзамен "
             "(<code>valid_as_exam: false</code>): знание эталона завышает числа, "
             "с чистыми прогонами сравнивать нельзя.</li>" for r in invalid)
-        notes = f'<div class="note"><ul>{items}</ul></div>'
+        notes.append(f'<div class="note"><ul>{items}</ul></div>')
+    if unverified:
+        names = ", ".join(f"<code>{esc(n)}</code>" for n in unverified)
+        notes.append(f'<div class="note">Формула балла не проверяется '
+                     f'totals.py автоматически (unverifiable): {names}. '
+                     'Запись принимается по её score_formula.</div>')
+    notes_html = "".join(notes)
 
     parts = [
         "<!DOCTYPE html>",
@@ -285,7 +325,7 @@ def build_html(runs, all_task_ids):
     parts += ["<h2>Таблица</h2>", "<table>", "".join(rows), "</table>"]
 
     parts += [
-        notes or "",
+        notes_html,
         '<div class="note">График не заменяет запись: спор о числе решается '
         "run.json и artifacts/, а не картинкой. Прогоны с разным состоянием "
         "харнеса (правила, скиллы, тулчейн, фикстура) сравнивать нельзя. "
@@ -309,7 +349,7 @@ def main():
     if not records_dir.is_dir():
         print(f"compare: no records directory: {records_dir}", file=sys.stderr)
         return 2
-    runs = load_runs(records_dir)
+    runs, skipped, unverified = load_runs(records_dir)
     if not runs:
         print(f"compare: no readable run.json under {records_dir}", file=sys.stderr)
         return 1
@@ -317,7 +357,8 @@ def main():
     all_task_ids = sorted({t for r in runs for t in r["tasks"]}, key=id_key)
     out = Path(args.out) if args.out else records_dir / "comparison.html"
     try:
-        out.write_text(build_html(runs, all_task_ids), encoding="utf-8")
+        out.write_text(build_html(runs, all_task_ids, skipped, unverified),
+                       encoding="utf-8")
     except OSError as e:
         print(f"compare: cannot write {out}: {e}", file=sys.stderr)
         return 2
