@@ -37,6 +37,7 @@ import subprocess
 import sys
 
 HOME = os.path.expanduser("~")
+DSH_HOME_DIR = os.environ.get("DSH_HOME") or os.path.join(HOME, ".dsh")
 
 # Harness probes: config file, how to read the version, and where the harness
 # keeps its own skills and agents. The last two matter: without them the
@@ -83,9 +84,11 @@ KNOWN = {
         # DeepSeek Harness: profiles live under $DSH_HOME (default ~/.dsh) and
         # hold plugins and skills; there is no stable config file name to
         # probe, so detection is by the directory, version via the binary.
-        "home": os.environ.get("DSH_HOME") or os.path.join(HOME, ".dsh"),
+        # rules/skills/home must all follow the same $DSH_HOME: recording the
+        # home of one install with the rules of another breaks the snapshot.
+        "home": DSH_HOME_DIR,
         "bin": "dsh",
-        "skills": [os.path.join(HOME, ".dsh", "skills")],
+        "skills": [os.path.join(DSH_HOME_DIR, "skills")],
     },
 }
 
@@ -159,6 +162,8 @@ def skills(env_dir, dirs):
         for md in sorted(glob.glob(os.path.join(base, "*", "SKILL.md"))
                          + glob.glob(os.path.join(base, ".*", "SKILL.md"))
                          + glob.glob(os.path.join(base, ".*", "*", "SKILL.md"))):
+            if "/.trash/" in md:
+                continue  # disabled skills moved aside by the harness
             name = os.path.basename(os.path.dirname(md))
             rows.append((base, name, sha12(md)))
     lines = [
@@ -316,7 +321,10 @@ def probe_config_toml_regex(path):
     `enabled = true`. Semantics match the tomllib branch: a header may carry a
     trailing comment, an unquoted dotted header is a subtable
     (`[mcp_servers.srv.env]` names the server `srv`), and plugin names lose
-    their `@runtime` part. Enough for names, nothing more.
+    their `@runtime` part. Boundary: plugins written as inline tables
+    (`"e@rt" = { enabled = true }` under `[plugins]`) are only seen by
+    tomllib on 3.11+ — this header fallback cannot parse them. Enough for
+    names, nothing more.
     """
     mcp_names, plugin_names = [], []
     try:
@@ -439,6 +447,10 @@ def main():
     ap.add_argument("--plugin", action="append", default=[],
                     help="plugin name[=version] (repeatable)")
     args = ap.parse_args()
+    if args.harness:
+        # Normalize once: the record, the probes and the run-id must agree
+        # ("Codex" vs codex would split comparability between entry points).
+        args.harness = args.harness.lower()
 
     out = os.path.abspath(os.path.expanduser(args.out))
     env_dir = os.path.join(out, "environment")

@@ -199,7 +199,9 @@ if env.is_file():
             if not item:
                 continue
             name, _, ver = item.rpartition(" ")
-            if not (name and re.search(r"\d", ver)):
+            # The stand writes "?" when the zcode plugin cache misses —
+            # that is a version placeholder, not part of the name.
+            if not (name and (re.search(r"\d", ver) or ver == "?")):
                 name, ver = item, ""
             plugins.append({"name": name, "version": ver, "enabled": True})
         rec["agent_config"]["plugins"] = plugins

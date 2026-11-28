@@ -10,6 +10,8 @@
 #
 #   --rules <file>    instruction file that binds the examinee; snapshotted
 #                     into environment/global-rules.md and hashed in the record
+#   --harness <name>  override harness detection (zcode, opencode, claude,
+#                     codex, pi, dsh)
 #
 # This clone is only the source of the copy. The run happens in
 # work/<run-id>/evals: a plain git clone at this clone's HEAD, with origin
@@ -26,41 +28,54 @@ detect_harness() {
   if [ -n "${OPENCODE:-}" ]; then echo "opencode"; return; fi
   if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then echo "claude"; return; fi
   # Harnesses without session env markers: detect by their config/home
-  # directory. This mirrors snapshot_env.py KNOWN exactly — config/plist
-  # files first in KNOWN order, then home dirs — so the two entry points
-  # cannot record different harness names for the same machine. These checks
-  # are machine-level, not session-level: on a machine with several harnesses
+  # directory, per harness in snapshot_env.py KNOWN order (config and plist
+  # first, then the home dir) — the two entry points must not record
+  # different harness names for the same machine. These checks are
+  # machine-level, not session-level: on a machine with several harnesses
   # installed they can guess wrong; RUN.md tells the agent to pass --harness.
-  for pair in "zcode:$HOME/.zcode/cli/config.json" \
-              "zcode:/Applications/ZCode.app/Contents/Info.plist" \
-              "opencode:$HOME/.config/opencode/opencode.json" \
-              "claude:$HOME/.claude.json" \
-              "codex:$HOME/.codex/config.toml" \
-              "pi:$HOME/.pi/agent/settings.json"; do
-    if [ -f "${pair#*:}" ]; then echo "${pair%%:*}"; return; fi
-  done
-  for pair in "opencode:$HOME/.config/opencode" \
-              "claude:$HOME/.claude" \
-              "codex:$HOME/.codex" \
-              "pi:$HOME/.pi/agent" \
-              "dsh:${DSH_HOME:-$HOME/.dsh}"; do
-    if [ -d "${pair#*:}" ]; then echo "${pair%%:*}"; return; fi
-  done
+  if [ -f "$HOME/.zcode/cli/config.json" ] || \
+     [ -f /Applications/ZCode.app/Contents/Info.plist ]; then
+    echo "zcode"; return
+  fi
+  if [ -f "$HOME/.config/opencode/opencode.json" ] || \
+     [ -d "$HOME/.config/opencode" ]; then
+    echo "opencode"; return
+  fi
+  if [ -f "$HOME/.claude.json" ] || [ -d "$HOME/.claude" ]; then
+    echo "claude"; return
+  fi
+  if [ -f "$HOME/.codex/config.toml" ] || [ -d "$HOME/.codex" ]; then
+    echo "codex"; return
+  fi
+  if [ -f "$HOME/.pi/agent/settings.json" ] || [ -d "$HOME/.pi/agent" ]; then
+    echo "pi"; return
+  fi
+  if [ -d "${DSH_HOME:-$HOME/.dsh}" ]; then echo "dsh"; return; fi
   echo "unknown"
 }
 
 detect_version() {
-  # `cmd | head` exits 0 even when cmd is missing, so the empty output is
-  # checked by the caller, not by `|| echo`.
+  # First --version line. A missing binary yields an empty line (the pipeline
+  # exits 0 even when the binary is absent), so "unknown" is decided here,
+  # not by `|| echo`. The binary often repeats its own name
+  # ("opencode v2.3.2") — strip that prefix so the harness line and the
+  # run-id do not say the name twice.
   case "$1" in
-    zcode) echo "${ZCODE_APP_VERSION:-unknown}" ;;
-    opencode) opencode --version 2>/dev/null | head -1 ;;
-    claude) claude --version 2>/dev/null | head -1 ;;
-    codex) codex --version 2>/dev/null | head -1 ;;
-    pi) pi --version 2>/dev/null | head -1 ;;
-    dsh) dsh --version 2>/dev/null | head -1 ;;
-    *) echo "unknown" ;;
+    zcode) echo "${ZCODE_APP_VERSION:-unknown}"; return ;;
+    opencode) out="$(opencode --version 2>/dev/null | head -1)" ;;
+    claude) out="$(claude --version 2>/dev/null | head -1)" ;;
+    codex) out="$(codex --version 2>/dev/null | head -1)" ;;
+    pi) out="$(pi --version 2>/dev/null | head -1)" ;;
+    dsh) out="$(dsh --version 2>/dev/null | head -1)" ;;
+    *) echo "unknown"; return ;;
   esac
+  if [ -z "$out" ]; then echo "unknown"; return; fi
+  bin_lc="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  out_lc="$(printf '%s' "$out" | tr '[:upper:]' '[:lower:]')"
+  case "$out_lc" in
+    "$bin_lc "*) out="$(printf '%s' "$out" | cut -c "$(( ${#bin_lc} + 2 ))"-)" ;;
+  esac
+  printf '%s\n' "$out"
 }
 
 MODEL=""
@@ -72,7 +87,7 @@ while [ $# -gt 0 ]; do
     --model) MODEL="${2:-}"; shift 2 ;;
     --harness) HARNESS="${2:-}"; shift 2 ;;
     --rules) RULES_FILE="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) TASKS="$TASKS $1"; shift ;;
   esac
@@ -147,6 +162,11 @@ echo "== environment snapshot"
 # RULES_FILE names the instruction file that binds the examinee (the harness's
 # global rules). Without it the snapshot records that no file was given — an
 # unnamed placeholder would hash the same for every run and fake comparability.
+# RUN.md shows ~ paths, and a quoted argument keeps the tilde literal:
+# expand it, or the [ -f ] check below rejects the documented form.
+case "$RULES_FILE" in
+  "~"*) RULES_FILE="$HOME${RULES_FILE#\~}" ;;
+esac
 if [ -n "$RULES_FILE" ] && [ ! -f "$RULES_FILE" ]; then
   echo "error: --rules file not found: $RULES_FILE" >&2
   exit 1
