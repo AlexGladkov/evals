@@ -61,22 +61,24 @@ echo "== record: $OUT"
 JAVA="$(echo "$("$HERE/pin-jdk.sh" 17)" | sed -n 's/^JAVA_HOME=//p')"
 
 # --- run.json from the template, run_id and date filled in ----------------
-python3 - "$HERE/../record/template/run.json" "$OUT/run.json" "$RUN_ID" "${MODEL:-unknown}" "$SRC" <<'PY'
+python3 - "$HERE/../record/template/run.json" "$OUT/run.json" "$RUN_ID" "$SRC" "$ROOT" "$BASE_COMMIT" <<'PY'
 import json, sys, pathlib, re
-tpl_path, out_path, run_id, model, src = sys.argv[1:6]
+tpl_path, out_path, run_id, src, root, base = sys.argv[1:7]
 rec = json.load(open(tpl_path))
 date = run_id[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", run_id) else ""
 rec["run_id"] = run_id
 rec["date"] = date
-rec["model"]["declared"] = model
+rec["model"]["declared"] = ""
 rec["model"]["observed"] = ""
 rec["tasks"] = []
 rec["summary"] = {"overall_percent": 0, "gates_passed": 0, "tasks_total": 0}
 
 # Template placeholders must not survive into a record: a reader cannot tell
 # "not filled yet" from "the author wrote this". The verifier fills these.
+rec["harness"]["name"] = ""
 rec["harness"]["version_declared"] = ""
 rec["harness"]["version_observed"] = ""
+rec["harness"]["os"] = ""
 rec["model"]["provider"] = ""
 rec["model"]["thinking"] = ""
 rec["agent_config"]["skills"] = []
@@ -88,39 +90,44 @@ rec["agent_config"]["plugins"] = []
 import subprocess
 def sh(*cmd):
     return subprocess.run(cmd, capture_output=True, text=True).stdout.strip()
-rec["fixture"]["repo"] = src
-base = sh("git", "-C", src + "/evals", "rev-parse", "main")
+rec["fixture"]["repo"] = root
 rec["fixture"]["base_commit"] = base
 def tree_hash(path):
     out = sh("sh", "-c",
-             f"cd '{src}/evals' && find {path} -type f ! -name '.DS_Store' -print0 "
+             f"cd '{root}' && find {path} -type f ! -name '.DS_Store' -print0 "
              f"| sort -z | xargs -0 shasum -a 256 | shasum -a 256")
     return out.split()[0] if out else ""
 rec["fixture"]["task_specs_hash"] = tree_hash("tasks")
 rec["fixture"]["checks_hash"] = tree_hash("checks")
 
-# Environment snapshot facts.
+# Environment snapshot facts. The snapshot names the harness and its version
+# in separate lines: `Harness: zcode 4.0.0` would put both into one field.
 env = pathlib.Path(src, "environment", "harness.md")
 if env.is_file():
     text = env.read_text(encoding="utf-8")
-    for line, key in ((r"- Harness: (.+)", "name"),):
-        m = re.search(line, text)
+    for pat, target in (
+        (r"- Harness name: (.+)", ("harness", "name")),
+        (r"- Harness version: (.+)", ("harness", "version_observed")),
+        (r"- Declared session model: (.+)", ("model", "declared")),
+        (r"- JAVA_HOME: `([^`]+)`", ("harness", "build_jdk")),
+        (r"- Android SDK: `([^`]+)`", ("harness", "android_sdk")),
+        (r"- OS: (.+)", ("harness", "os")),
+    ):
+        m = re.search(pat, text)
+        if m and m.group(1).strip() not in ("(not set)", "unknown", ""):
+            rec[target[0]][target[1]] = m.group(1).strip()
+
+    # Older snapshots wrote one line: "- Harness: zcode 4.0.0". Split it so
+    # the record still has name and version in separate fields.
+    if not rec["harness"]["name"]:
+        m = re.search(r"- Harness: (.+)", text)
         if m:
-            rec["harness"][key] = m.group(1).strip()
-    m = re.search(r"- Declared session model: (.+)", text)
-    if m and m.group(1).strip() not in ("(not set)", ""):
-        # The snapshot records what the run owner declared. What the harness
-        # logs actually show is a separate field the verifier fills.
-        rec["model"]["declared"] = m.group(1).strip()
-    m = re.search(r"- Harness: (.+)", text)
-    if m:
-        rec["harness"]["version_observed"] = m.group(1).strip()
-    m = re.search(r"- JAVA_HOME: `([^`]+)`", text)
-    if m:
-        rec["harness"]["build_jdk"] = m.group(1)
-    m = re.search(r"- Android SDK: `([^`]+)`", text)
-    if m:
-        rec["harness"]["android_sdk"] = m.group(1)
+            parts = m.group(1).strip().split()
+            version = parts[-1] if parts and re.search(r"\d", parts[-1]) else ""
+            name = " ".join(parts[:-1]) if version else m.group(1).strip()
+            rec["harness"]["name"] = name
+            if version and not rec["harness"]["version_observed"]:
+                rec["harness"]["version_observed"] = version
 
 # Global rules hash for the agent_config block.
 rules = pathlib.Path(src, "environment", "global-rules.md")
