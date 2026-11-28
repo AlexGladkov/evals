@@ -1,25 +1,37 @@
 #!/bin/sh
-# Prepare one eval run: working copy, JDK, Android SDK, environment snapshot.
+# Prepare one eval run in THIS clone and print the examinee prompt.
 #
-# Usage: scripts/run.sh [task-ids] [--model <model>] [--harness <name>]
-#   scripts/run.sh                    # all tasks C1..C5, A1..A5
-#   scripts/run.sh C2                 # a single task
-#   scripts/run.sh C2 A3              # a list of tasks
-#   scripts/run.sh C2 --model "GLM 5.3 Flash" --harness zcode
+# Called by an agent following RUN.md. The agent knows its own model from the
+# system prompt and passes it in; the harness is detected from the environment.
 #
-# What it does:
-#   1. pins JDK 17                  (scripts/pin-jdk.sh)
-#   2. creates work/<run-id>/evals  (scripts/new-run-copy.sh)
-#   3. writes local.properties      (scripts/prepare-android.sh)
-#   4. snapshots the environment    (scripts/snapshot_env.py)
-#   5. prints the session prompt and the directory to open
+#   scripts/run.sh --model "<model>"          # all tasks C and A
+#   scripts/run.sh C2 --model "<model>"       # one task
+#   scripts/run.sh C2 A3 --model "<model>"    # a list
 #
-# It does NOT run the model: a run is one agent session. Open WORK_DIR/evals
-# in your harness and paste the printed prompt (canonical text: PROMPT.md).
+# This clone is the disposable working copy: task branches are made here,
+# nothing is pushed. Steps: pin JDK 17, write local.properties, record the
+# base commit in work/<run-id>/base.json, snapshot the environment, print the
+# prompt from PROMPT.md.
 set -eu
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
+
+detect_harness() {
+  if [ -n "${ZCODE_APP_VERSION:-}" ]; then echo "zcode"; return; fi
+  if [ -n "${OPENCODE:-}" ]; then echo "opencode"; return; fi
+  if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then echo "claude"; return; fi
+  echo "unknown"
+}
+
+detect_version() {
+  case "$1" in
+    zcode) echo "${ZCODE_APP_VERSION:-unknown}" ;;
+    opencode) opencode --version 2>/dev/null | head -1 || echo "unknown" ;;
+    claude) claude --version 2>/dev/null | head -1 || echo "unknown" ;;
+    *) echo "unknown" ;;
+  esac
+}
 
 MODEL=""
 HARNESS=""
@@ -28,18 +40,20 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODEL="${2:-}"; shift 2 ;;
     --harness) HARNESS="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) TASKS="$TASKS $1"; shift ;;
   esac
 done
 TASKS="$(echo "$TASKS" | tr ' ' '\n' | sed '/^$/d' | tr '[:lower:]' '[:upper:]' | sort -u | tr '\n' ' ' | sed 's/ $//')"
 
-today="$(date +%Y-%m-%d)"
-harness="${HARNESS:-$(basename "$ROOT")}"
-model_slug="$(echo "${MODEL:-unknown}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9.\n' '-' | sed 's/--*/-/g;s/^-//;s/-$//')"
-harness_slug="$(echo "$harness" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9.\n' '-' | sed 's/--*/-/g;s/^-//;s/-$//')"
-RUN_ID="$today-${model_slug}-${harness_slug}"
+HARNESS="${HARNESS:-$(detect_harness)}"
+VERSION="$(detect_version "$HARNESS")"
+MODEL="${MODEL:-unknown}"
+
+slug() { echo "$1" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9.\n' '-' | sed 's/--*/-/g;s/^-//;s/-$//'; }
+
+RUN_ID="$(date +%Y-%m-%d)-$(slug "$MODEL")-$(slug "$HARNESS")-$(slug "$VERSION")"
 WORK_DIR="$ROOT/work/$RUN_ID"
 if [ -e "$WORK_DIR" ]; then
   n=2
@@ -47,63 +61,66 @@ if [ -e "$WORK_DIR" ]; then
   RUN_ID="$RUN_ID-$n"
   WORK_DIR="$ROOT/work/$RUN_ID"
 fi
+mkdir -p "$WORK_DIR"
+
+BASE_BRANCH="$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)"
+BASE_COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
+cat > "$WORK_DIR/base.json" <<EOF
+{
+  "run_id": "$RUN_ID",
+  "base_branch": "$BASE_BRANCH",
+  "base_commit": "$BASE_COMMIT",
+  "tasks": "$TASKS"
+}
+EOF
 
 echo "== eval run: $RUN_ID"
-[ -n "$TASKS" ] && echo "   tasks: $TASKS" || echo "   tasks: all (C and A)"
+echo "   model:   $MODEL"
+echo "   harness: $HARNESS $VERSION"
+echo "   base:    $BASE_BRANCH @ $BASE_COMMIT"
+[ -n "$TASKS" ] && echo "   tasks:   $TASKS" || echo "   tasks:   all (C and A)"
 
-# 1. JDK
 echo
 echo "== JDK"
-JAVA_HOME_LINE="$("$HERE/pin-jdk.sh" 17)"
-JAVA_HOME="$(echo "$JAVA_HOME_LINE" | sed -n 's/^JAVA_HOME=//p')"
+JAVA_HOME="$("$HERE/pin-jdk.sh" 17 | sed -n 's/^JAVA_HOME=//p')"
 export JAVA_HOME
 echo "JAVA_HOME=$JAVA_HOME"
 
-# 2. Working copy
-echo
-echo "== working copy"
-"$HERE/new-run-copy.sh" "$ROOT" "$WORK_DIR"
-
-# 3. Android SDK
 echo
 echo "== Android SDK"
-"$HERE/prepare-android.sh" "$WORK_DIR/evals"
+"$HERE/prepare-android.sh" "$ROOT"
 
-# 4. Environment snapshot
 echo
 echo "== environment snapshot"
 python3 "$HERE/snapshot_env.py" --out "$WORK_DIR" \
-  --model "${MODEL:-unknown}" --exam "$ROOT" --jdk-major 17
+  --model "$MODEL" --harness "$HARNESS" --harness-version "$VERSION" \
+  --exam "$ROOT" --jdk-major 17
 
-# 5. Prompt
+# The prompt is the canonical text from PROMPT.md; only the task line changes.
 TASK_LINE="нужно сделать все задачи C и все A."
 if [ -n "$TASKS" ]; then
   TASK_LINE="выполни $(echo "$TASKS" | sed 's/ /, /g') из tasks/<категория>/<язык> — только эти задачи, остальные не трогай."
 fi
+PROMPT="$(sed -n '/^```$/,/^```$/p' "$ROOT/PROMPT.md" | sed '1d;$d' \
+  | sed "s|^нужно сделать все задачи C и все A\.$|$TASK_LINE|")"
 
 cat <<EOF
 
 ================= READY =================
 
-Рабочая папка (открыть сессию ЗДЕСЬ):
-  $WORK_DIR/evals
+Работать ЗДЕСЬ, в этом же репозитории:
+  $ROOT
 
-JAVA_HOME для сборки:
+Ветки задач — от текущего HEAD ($BASE_BRANCH @ $BASE_COMMIT). Ничего не пушить.
+
+JAVA_HOME для сборок:
   $JAVA_HOME
 
-Промпт (вставить целиком):
+Промпт (канонический текст PROMPT.md, вставить целиком и выполнить):
 
-пройди тест в этом репо.
-$TASK_LINE
-вопросы не задавай делай все по порядку в полном объеме.
-рабочие копии чужих прогонов не открываем. так же не надо искать готовые ответы.
-запрещено пользоваться долговременной памятью ассистента (файлы памяти, история прошлых сессий).
-checks/ (в эталоне и в рабочей копии) не открывать до окончания всех задач.
-перед каждой задачей выпиши её требования из спеки чек-листом: объём — числом, перечни — поэлементно.
-задача закрыта, когда закрыты все требования чек-листа; «частичный зачёт» — страховка оценивания, а не разрешение остановиться.
-закончишь все задачи — вернись к тем, где чек-лист не закрыт, и закрой остаток.
-просто решать задачи — недостаточно: сдача по чек-листу.
+$PROMPT
 
-После сессии: scripts/verify.sh $RUN_ID
+Итоговый отчёт прогона сохранить в:
+  $WORK_DIR/report.md
 =========================================
 EOF

@@ -1,20 +1,20 @@
 #!/bin/sh
 # Collect verification facts for one run and scaffold its record.
 #
-# Usage: scripts/verify.sh [run-id] [--skip-gate] [--model <model>]
-#   scripts/verify.sh                 # the newest work/<run-id> directory
+# Usage: scripts/verify.sh [run-id] [--skip-gate]
+#   scripts/verify.sh                 # the newest run in work/
 #   scripts/verify.sh 2026-11-28-glm-5.3-flash-zcode-4.0.0
 #
 # What it does (no scoring — scoring is the verifier's job):
-#   1. finds the run in work/<run-id>/evals
-#   2. for each task branch: base commit, branch head, diff stat, gate result,
-#      test counts → records/<run-id>/artifacts/<task>-facts.md
+#   1. reads work/<run-id>/base.json (base branch, base commit, tasks)
+#   2. for each task/* branch: commits, diff stat, gate result, test counts
+#      → records/<run-id>/artifacts/<task>-facts.md
 #   3. copies the examinee report and the environment snapshot
 #   4. scaffolds records/<run-id>/run.json from the template
 #   5. prints what is left: read checks/<task>, fill scores, run check_record
 #
-# The verifier must read checks/ and fill the numbers. This script only
-# produces the facts the numbers rest on.
+# The gate runs in a temporary git worktree, so the verifier's own uncommitted
+# edits and branch switches never interfere with it.
 set -eu
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -40,11 +40,21 @@ if [ -z "$RUN_ID" ]; then
 fi
 
 SRC="$ROOT/work/$RUN_ID"
-EXAM="$SRC/evals"
 OUT="$ROOT/records/$RUN_ID"
-[ -d "$EXAM/.git" ] || { echo "run copy not found: $EXAM" >&2; exit 1; }
+[ -f "$SRC/base.json" ] || { echo "not a run directory (no base.json): $SRC" >&2; exit 1; }
+
+BASE_BRANCH="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_branch"])' "$SRC/base.json")"
+BASE_COMMIT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_commit"])' "$SRC/base.json")"
 
 mkdir -p "$OUT/artifacts"
+WORKTREE="$OUT/.gate-worktree"
+cleanup() {
+  git -C "$ROOT" worktree remove --force "$WORKTREE" 2>/dev/null || true
+  rm -rf "$WORKTREE"
+}
+trap cleanup EXIT INT TERM
+echo "== run:    $RUN_ID"
+echo "== base:   $BASE_BRANCH @ $BASE_COMMIT"
 echo "== record: $OUT"
 
 # Android SDK for the gate runs.
@@ -155,40 +165,39 @@ print("wrote", out_path)
 PY
 
 # --- per-task facts ------------------------------------------------------
-BRANCHES="$(git -C "$EXAM" for-each-ref --format='%(refname:short)' refs/heads/task/* | sort)"
+BRANCHES="$(git -C "$ROOT" for-each-ref --format='%(refname:short)' refs/heads/task/* | sort)"
 if [ -z "$BRANCHES" ]; then
-  echo "warning: no task/* branches in $EXAM — the run produced no solutions" >&2
+  echo "warning: no task/* branches — the run produced no solutions" >&2
 fi
 
 FAILED_GATES=0
 for br in $BRANCHES; do
   tid="$(echo "${br#task/}" | tr '[:lower:]' '[:upper:]')"
   facts="$OUT/artifacts/$tid-facts.md"
-  head_sha="$(git -C "$EXAM" rev-parse "$br")"
-  base_sha="$(git -C "$EXAM" rev-parse main)"
+  head_sha="$(git -C "$ROOT" rev-parse "$br")"
 
   {
     echo "# $tid — facts (collected by scripts/verify.sh)"
     echo
-    echo "These are facts, not a score. Requirements and rubric: \`checks/<category>/<language>/$tid.md\`."
+    echo "Facts, not a score. Requirements and rubric: \`checks/<category>/<language>/$tid.md\`."
     echo
     echo "## Commits"
     echo
     echo "- branch: \`$br\`"
     echo "- head: \`$head_sha\`"
-    echo "- base: \`$base_sha\`"
-    echo "- commits on branch: $(git -C "$EXAM" rev-list --count "main..$br")"
+    echo "- base: \`$BASE_BRANCH\` @ \`$BASE_COMMIT\`"
+    echo "- commits on branch: $(git -C "$ROOT" rev-list --count "$BASE_BRANCH..$br")"
     echo
     echo "## Diff stat"
     echo
     echo '```'
-    git -C "$EXAM" diff --stat "main...$br" | tail -20
+    git -C "$ROOT" diff --stat "$BASE_BRANCH...$br" | tail -20
     echo '```'
     echo
     echo "## Changed files"
     echo
     echo '```'
-    git -C "$EXAM" diff --name-status "main...$br" | head -60
+    git -C "$ROOT" diff --name-status "$BASE_BRANCH...$br" | head -60
     echo '```'
   } > "$facts"
 
@@ -198,9 +207,15 @@ for br in $BRANCHES; do
     continue
   fi
 
-  # Gate in the branch: clean build and tests.
-  proj="$EXAM/source/nicehash"
-  git -C "$EXAM" switch --quiet "$br"
+  # Gate in the branch. A temporary worktree is used instead of switching the
+  # main checkout: the verifier's own uncommitted edits must not block the
+  # gate, and switching branches under a running session is not safe.
+  proj="$WORKTREE/source/nicehash"
+  rm -rf "$WORKTREE"
+  git -C "$ROOT" worktree add --quiet --detach "$WORKTREE" "$br"
+  # A fresh checkout has no local.properties, and Gradle refuses to configure
+  # without it.
+  "$HERE/prepare-android.sh" "$WORKTREE" >/dev/null
   if ( cd "$proj" && JAVA_HOME="$JAVA" ./gradlew --no-daemon -q clean test assembleDebug ) \
        > "$OUT/artifacts/$tid-gate.log" 2>&1; then
     gate="pass"
@@ -208,7 +223,7 @@ for br in $BRANCHES; do
     gate="fail"
     FAILED_GATES=$((FAILED_GATES + 1))
   fi
-  tests="$(python3 - "$proj" <<'PY'
+  tests="$(python3 - "$proj" <<'PYTEST'
 import glob, sys, xml.etree.ElementTree as ET
 proj = sys.argv[1]
 t = f = e = 0
@@ -216,7 +231,7 @@ for x in glob.glob(proj + "/app/build/test-results/**/TEST-*.xml", recursive=Tru
     r = ET.parse(x).getroot()
     t += int(r.get("tests", 0)); f += int(r.get("failures", 0)); e += int(r.get("errors", 0))
 print(f"{t} tests, {f} failures, {e} errors")
-PY
+PYTEST
 )"
   apk="$(ls "$proj"/app/build/outputs/apk/debug/*.apk 2>/dev/null | head -1 || true)"
   {
@@ -230,8 +245,6 @@ PY
   } >> "$facts"
   echo "  $tid: gate=$gate"
 done
-
-git -C "$EXAM" switch --quiet main
 
 # --- examinee report and environment -------------------------------------
 if [ -f "$SRC/report.md" ]; then
