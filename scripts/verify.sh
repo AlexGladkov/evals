@@ -198,18 +198,18 @@ for br in $BRANCHES; do
     echo "- branch: \`$br\`"
     echo "- head: \`$head_sha\`"
     echo "- base: \`$BASE_BRANCH\` @ \`$BASE_COMMIT\`"
-    echo "- commits on branch: $(git -C "$COPY" rev-list --count "$BASE_BRANCH..$br")"
+    echo "- commits on branch: $(git -C "$COPY" rev-list --count "$BASE_COMMIT..$br")"
     echo
     echo "## Diff stat"
     echo
     echo '```'
-    git -C "$COPY" diff --stat "$BASE_BRANCH...$br" | tail -20
+    git -C "$COPY" diff --stat "$BASE_COMMIT...$br" | tail -20
     echo '```'
     echo
     echo "## Changed files"
     echo
     echo '```'
-    git -C "$COPY" diff --name-status "$BASE_BRANCH...$br" | head -60
+    git -C "$COPY" diff --name-status "$BASE_COMMIT...$br" | head -60
     echo '```'
   } > "$facts"
 
