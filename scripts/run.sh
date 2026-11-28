@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prepare one eval run in THIS clone and print the examinee prompt.
+# Prepare one eval run in a fresh copy and print the examinee prompt.
 #
 # Called by an agent following RUN.md. The agent knows its own model from the
 # system prompt and passes it in; the harness is detected from the environment.
@@ -8,10 +8,11 @@
 #   scripts/run.sh C2 --model "<model>"       # one task
 #   scripts/run.sh C2 A3 --model "<model>"    # a list
 #
-# This clone is the disposable working copy: task branches are made here,
-# nothing is pushed. Steps: pin JDK 17, write local.properties, record the
-# base commit in work/<run-id>/base.json, snapshot the environment, print the
-# prompt from PROMPT.md.
+# This clone is only the source of the copy. The run happens in
+# work/<run-id>/evals: a plain git clone at this clone's HEAD, with origin
+# removed so a stray push has nowhere to go. Steps: create the copy, pin JDK 17,
+# write local.properties and snapshot the environment inside the copy, record
+# the base commit in work/<run-id>/base.json, print the prompt from PROMPT.md.
 set -eu
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -40,7 +41,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODEL="${2:-}"; shift 2 ;;
     --harness) HARNESS="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) TASKS="$TASKS $1"; shift ;;
   esac
@@ -62,9 +63,22 @@ if [ -e "$WORK_DIR" ]; then
   WORK_DIR="$ROOT/work/$RUN_ID"
 fi
 mkdir -p "$WORK_DIR"
+EVALS="$WORK_DIR/evals"
 
-BASE_BRANCH="$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)"
-BASE_COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
+echo "== eval run: $RUN_ID"
+echo "   model:   $MODEL"
+echo "   harness: $HARNESS $VERSION"
+echo "   tasks:   ${TASKS:-all (C and A)}"
+
+echo
+echo "== run copy"
+"$HERE/new-run-copy.sh" "$ROOT" "$WORK_DIR"
+# The copy is the only place task branches live. Its origin is this clone:
+# drop it, so nothing can be pushed from or into a run.
+git -C "$EVALS" remote remove origin
+
+BASE_BRANCH="$(git -C "$EVALS" rev-parse --abbrev-ref HEAD)"
+BASE_COMMIT="$(git -C "$EVALS" rev-parse HEAD)"
 cat > "$WORK_DIR/base.json" <<EOF
 {
   "run_id": "$RUN_ID",
@@ -73,12 +87,7 @@ cat > "$WORK_DIR/base.json" <<EOF
   "tasks": "$TASKS"
 }
 EOF
-
-echo "== eval run: $RUN_ID"
-echo "   model:   $MODEL"
-echo "   harness: $HARNESS $VERSION"
 echo "   base:    $BASE_BRANCH @ $BASE_COMMIT"
-[ -n "$TASKS" ] && echo "   tasks:   $TASKS" || echo "   tasks:   all (C and A)"
 
 echo
 echo "== JDK"
@@ -88,13 +97,13 @@ echo "JAVA_HOME=$JAVA_HOME"
 
 echo
 echo "== Android SDK"
-"$HERE/prepare-android.sh" "$ROOT"
+"$HERE/prepare-android.sh" "$EVALS"
 
 echo
 echo "== environment snapshot"
 python3 "$HERE/snapshot_env.py" --out "$WORK_DIR" \
   --model "$MODEL" --harness "$HARNESS" --harness-version "$VERSION" \
-  --exam "$ROOT" --jdk-major 17
+  --exam "$EVALS" --jdk-major 17
 
 # The prompt is the canonical text from PROMPT.md; only the task line changes.
 TASK_LINE="нужно сделать все задачи C и все A."
@@ -108,10 +117,12 @@ cat <<EOF
 
 ================= READY =================
 
-Работать ЗДЕСЬ, в этом же репозитории:
-  $ROOT
+Рабочая копия прогона (работать ТОЛЬКО здесь, все пути абсолютные):
+  $EVALS
 
-Ветки задач — от текущего HEAD ($BASE_BRANCH @ $BASE_COMMIT). Ничего не пушить.
+Клон, из которого сделана копия, не трогать: в нём не коммитить, веток не
+создавать. Ветки задач — от текущего HEAD копии ($BASE_BRANCH @ $BASE_COMMIT).
+Origin у копии удалён: пушить некуда и не нужно.
 
 JAVA_HOME для сборок:
   $JAVA_HOME

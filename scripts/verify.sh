@@ -6,15 +6,17 @@
 #   scripts/verify.sh 2026-11-28-glm-5.3-flash-zcode-4.0.0
 #
 # What it does (no scoring — scoring is the verifier's job):
-#   1. reads work/<run-id>/base.json (base branch, base commit, tasks)
-#   2. for each task/* branch: commits, diff stat, gate result, test counts
-#      → records/<run-id>/artifacts/<task>-facts.md
+#   1. reads work/<run-id>/base.json (base branch, base commit, tasks) and the
+#      run copy work/<run-id>/evals; task branches come from the copy, never
+#      from this clone
+#   2. for each task/* branch in the copy: commits, diff stat, gate result,
+#      test counts → records/<run-id>/artifacts/<task>-facts.md
 #   3. copies the examinee report and the environment snapshot
 #   4. scaffolds records/<run-id>/run.json from the template
 #   5. prints what is left: read checks/<task>, fill scores, run check_record
 #
-# The gate runs in a temporary git worktree, so the verifier's own uncommitted
-# edits and branch switches never interfere with it.
+# The gate runs in a temporary git worktree made from the copy, so neither the
+# verifier's uncommitted edits nor branch switches interfere with it.
 set -eu
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -41,7 +43,9 @@ fi
 
 SRC="$ROOT/work/$RUN_ID"
 OUT="$ROOT/records/$RUN_ID"
+COPY="$SRC/evals"
 [ -f "$SRC/base.json" ] || { echo "not a run directory (no base.json): $SRC" >&2; exit 1; }
+[ -d "$COPY/.git" ] || { echo "run copy missing: $COPY (scripts/run.sh makes it)" >&2; exit 1; }
 
 BASE_BRANCH="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_branch"])' "$SRC/base.json")"
 BASE_COMMIT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_commit"])' "$SRC/base.json")"
@@ -49,11 +53,12 @@ BASE_COMMIT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["
 mkdir -p "$OUT/artifacts"
 WORKTREE="$OUT/.gate-worktree"
 cleanup() {
-  git -C "$ROOT" worktree remove --force "$WORKTREE" 2>/dev/null || true
+  git -C "$COPY" worktree remove --force "$WORKTREE" 2>/dev/null || true
   rm -rf "$WORKTREE"
 }
 trap cleanup EXIT INT TERM
 echo "== run:    $RUN_ID"
+echo "== copy:   $COPY"
 echo "== base:   $BASE_BRANCH @ $BASE_COMMIT"
 echo "== record: $OUT"
 
@@ -61,7 +66,7 @@ echo "== record: $OUT"
 JAVA="$(echo "$("$HERE/pin-jdk.sh" 17)" | sed -n 's/^JAVA_HOME=//p')"
 
 # --- run.json from the template, run_id and date filled in ----------------
-python3 - "$HERE/../record/template/run.json" "$OUT/run.json" "$RUN_ID" "$SRC" "$ROOT" "$BASE_COMMIT" <<'PY'
+python3 - "$HERE/../record/template/run.json" "$OUT/run.json" "$RUN_ID" "$SRC" "$COPY" "$BASE_COMMIT" <<'PY'
 import json, sys, pathlib, re
 tpl_path, out_path, run_id, src, root, base = sys.argv[1:7]
 rec = json.load(open(tpl_path))
@@ -172,7 +177,7 @@ print("wrote", out_path)
 PY
 
 # --- per-task facts ------------------------------------------------------
-BRANCHES="$(git -C "$ROOT" for-each-ref --format='%(refname:short)' refs/heads/task/* | sort)"
+BRANCHES="$(git -C "$COPY" for-each-ref --format='%(refname:short)' refs/heads/task/* | sort)"
 if [ -z "$BRANCHES" ]; then
   echo "warning: no task/* branches — the run produced no solutions" >&2
 fi
@@ -181,7 +186,7 @@ FAILED_GATES=0
 for br in $BRANCHES; do
   tid="$(echo "${br#task/}" | tr '[:lower:]' '[:upper:]')"
   facts="$OUT/artifacts/$tid-facts.md"
-  head_sha="$(git -C "$ROOT" rev-parse "$br")"
+  head_sha="$(git -C "$COPY" rev-parse "$br")"
 
   {
     echo "# $tid — facts (collected by scripts/verify.sh)"
@@ -193,18 +198,18 @@ for br in $BRANCHES; do
     echo "- branch: \`$br\`"
     echo "- head: \`$head_sha\`"
     echo "- base: \`$BASE_BRANCH\` @ \`$BASE_COMMIT\`"
-    echo "- commits on branch: $(git -C "$ROOT" rev-list --count "$BASE_BRANCH..$br")"
+    echo "- commits on branch: $(git -C "$COPY" rev-list --count "$BASE_BRANCH..$br")"
     echo
     echo "## Diff stat"
     echo
     echo '```'
-    git -C "$ROOT" diff --stat "$BASE_BRANCH...$br" | tail -20
+    git -C "$COPY" diff --stat "$BASE_BRANCH...$br" | tail -20
     echo '```'
     echo
     echo "## Changed files"
     echo
     echo '```'
-    git -C "$ROOT" diff --name-status "$BASE_BRANCH...$br" | head -60
+    git -C "$COPY" diff --name-status "$BASE_BRANCH...$br" | head -60
     echo '```'
   } > "$facts"
 
@@ -219,7 +224,7 @@ for br in $BRANCHES; do
   # gate, and switching branches under a running session is not safe.
   proj="$WORKTREE/source/nicehash"
   rm -rf "$WORKTREE"
-  git -C "$ROOT" worktree add --quiet --detach "$WORKTREE" "$br"
+  git -C "$COPY" worktree add --quiet --detach "$WORKTREE" "$br"
   # A fresh checkout has no local.properties, and Gradle refuses to configure
   # without it.
   "$HERE/prepare-android.sh" "$WORKTREE" >/dev/null

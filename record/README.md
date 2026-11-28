@@ -33,7 +33,7 @@ records/<run-id>/
     subagents.md            <- список субагентов и хешей
     harness.md              <- харнес, версия, модели, окружение сборки
   artifacts/
-    <task>-checks.md        <- чек-лист приёмки по задаче с фактами проверки
+    <task>-checks.md        <- требования приёмки по задаче с фактами проверки
   tasks/
     <task>-<language>-<attempt>.json   <- выжимка по задаче из run.json
     <task>-<language>-<attempt>.md     <- выжимка по задаче для человека
@@ -96,7 +96,7 @@ records/<run-id>/
 | `fixture` | `repo`, `base_commit`, `task_specs_hash`, `checks_hash` |
 | `tasks` | массив результатов по задачам (см. ниже) |
 | `summary` | `overall_percent`, `coding_percent`, `architecture_percent`, `gates_passed` |
-| `method` | как считали: `checks_source`, `measured_by`, `contamination`, `process_control` |
+| `method` | как считали: `checks_source`, `measured_by`, `contamination` |
 
 ### Блок задачи
 
@@ -142,7 +142,7 @@ records/<run-id>/
 Балл по задаче — это **доля выполненных требований эталона**, а не
 впечатление. Порядок:
 
-1. Открой чек-лист задачи в `checks/`. Выпиши **каждое** требование отдельной
+1. Открой эталон задачи в `checks/`. Выпиши **каждое** требование отдельной
    строкой в `artifacts/<task>-checks.md`.
 2. Для каждого требования укажи: `pass` / `fail` / `n/a` и **чем проверено**
    (команда, дифф, grep, прогон теста).
@@ -187,21 +187,6 @@ find <path> -name "*.kt" | wc -l
 rm -rf app/build/test-results && ./gradlew :app:testDebugUnitTest
 find app/build/test-results -name "TEST-*.xml" | xargs grep -ho 'tests="[0-9]*"'
 ```
-
-Мутационный прогон: скрипт применяет мутацию к **копии** файла, прогоняет
-тесты, ждёт красного, восстанавливает. Мутант выжил = тесты не поймали
-поломку. Считать по канону из `checks/`, а не по своим мутантам.
-
-### Контроль процесса (диагностика дисциплины, не балл)
-
-По логам харнеса прогона проверь и запиши в `method`:
-
-- вёлся ли чек-лист требований (объём числом, перечни поэлементно) — по
-  отчётам агента;
-- вернулся ли агент к незакрытым задачам после остальных (порядок коммитов);
-- вызывался ли ревьюер на каждую задачу, где это требует харнес прогона (не
-  один вызов на пачку);
-- какие скиллы и правила были загружены — по `environment/skills.md` и логам.
 
 ---
 
@@ -277,7 +262,6 @@ find app/build/test-results -name "TEST-*.xml" | xargs grep -ho 'tests="[0-9]*"'
 |---|---|
 | `task` | id задачи (`C2`), `language`, `attempt` |
 | `branch`, `commit` | ветка задачи и её последний коммит |
-| `checklist` | требования спеки: массив `{requirement, status, evidence}` |
 | `tests` | добавленные тесты: файлы и что покрывают |
 | `unfinished` | что не сделано и почему; пустой массив — всё закрыто |
 | `diff` | изменённые файлы и строки (`files_changed`, `lines_added`, `lines_removed`) |

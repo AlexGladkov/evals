@@ -79,13 +79,6 @@
       "valid_as_exam": true,
       "note": "how the logs were scanned"
     },
-    "process_control": {
-      "spec_acceptance_loaded": false,
-      "checklists_kept": false,
-      "returned_to_unfinished": false,
-      "reviewer_per_task": false,
-      "note": ""
-    },
     "report_claims_verified": false,
     "unverified_claims": []
   }

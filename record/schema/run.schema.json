@@ -211,17 +211,6 @@
             "note": { "type": "string" }
           }
         },
-        "process_control": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "spec_acceptance_loaded": { "type": "boolean" },
-            "checklists_kept": { "type": "boolean" },
-            "returned_to_unfinished": { "type": "boolean" },
-            "reviewer_per_task": { "type": "boolean" },
-            "note": { "type": "string" }
-          }
-        },
         "report_claims_verified": { "type": "boolean" },
         "unverified_claims": { "type": "array", "items": { "type": "string" } }
       }
