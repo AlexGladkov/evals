@@ -115,13 +115,21 @@ def esc(s):
 
 def extract(run_id, data):
     method = data.get("method") or {}
-    contam = method.get("contamination") if isinstance(method, dict) else None
-    if contam is None:
+    assumed = False
+    if not isinstance(method, dict):
+        assumed = True
+        print(f"compare: {run_id}: method is not an object, "
+              "assumed a valid exam", file=sys.stderr)
+        contam = {}
+    elif "contamination" not in method:
         # No contamination block: assume a valid exam (the schema default),
-        # but say so — a silent assumption must stay visible somewhere.
+        # but say so — the assumption must stay visible in the HTML too.
+        assumed = True
         print(f"compare: {run_id}: no method.contamination block, "
               "assumed a valid exam", file=sys.stderr)
         contam = {}
+    else:
+        contam = method.get("contamination") or {}
     flag = contam.get("valid_as_exam")
     if flag is None or flag is True:
         valid = True
@@ -161,6 +169,7 @@ def extract(run_id, data):
         "date": date if isinstance(date, str) else "",
         "label": label,
         "valid_as_exam": valid,
+        "assumed": assumed,
         "tasks": tasks,
         "overall": num(summary.get("overall_percent")),
         "coding": num(summary.get("coding_percent")),
@@ -249,6 +258,12 @@ def build_html(runs, all_task_ids, skipped, unverified):
 
     invalid = [r for r in runs if not r["valid_as_exam"]]
     notes = []
+    assumed_runs = [r["run_id"] for r in runs if r.get("assumed")]
+    if assumed_runs:
+        names = ", ".join(f"<code>{esc(n)}</code>" for n in assumed_runs)
+        notes.append(f'<div class="note">Сведения о загрязнении отсутствуют '
+                     f'({names}) — отмечены как чистый экзамен по умолчанию; '
+                     'заполните method.contamination в записи.</div>')
     if skipped:
         # A saved comparison.html must not look complete when records were
         # dropped: every skip is listed in the file itself, not only in stderr.
@@ -351,7 +366,11 @@ def main():
         return 2
     runs, skipped, unverified = load_runs(records_dir)
     if not runs:
-        print(f"compare: no readable run.json under {records_dir}", file=sys.stderr)
+        if skipped:
+            print(f"compare: no chartable records under {records_dir} "
+                  f"({len(skipped)} rejected, see messages above)", file=sys.stderr)
+        else:
+            print(f"compare: no readable run.json under {records_dir}", file=sys.stderr)
         return 1
 
     all_task_ids = sorted({t for r in runs for t in r["tasks"]}, key=id_key)
