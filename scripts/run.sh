@@ -25,14 +25,27 @@ detect_harness() {
   if [ -n "${ZCODE_APP_VERSION:-}" ]; then echo "zcode"; return; fi
   if [ -n "${OPENCODE:-}" ]; then echo "opencode"; return; fi
   if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then echo "claude"; return; fi
+  # Harnesses without session env markers: detect by their config/home
+  # directory. Keep in sync with snapshot_env.py KNOWN. These checks are
+  # machine-level, not session-level — on a machine with several harnesses
+  # installed they can guess wrong; RUN.md tells the agent to pass --harness.
+  for pair in "codex:$HOME/.codex" "pi:$HOME/.pi/agent" "dsh:${DSH_HOME:-$HOME/.dsh}"; do
+    name="${pair%%:*}"; dir="${pair#*:}"
+    if [ -d "$dir" ]; then echo "$name"; return; fi
+  done
   echo "unknown"
 }
 
 detect_version() {
+  # `cmd | head` exits 0 even when cmd is missing, so the empty output is
+  # checked by the caller, not by `|| echo`.
   case "$1" in
     zcode) echo "${ZCODE_APP_VERSION:-unknown}" ;;
-    opencode) opencode --version 2>/dev/null | head -1 || echo "unknown" ;;
-    claude) claude --version 2>/dev/null | head -1 || echo "unknown" ;;
+    opencode) opencode --version 2>/dev/null | head -1 ;;
+    claude) claude --version 2>/dev/null | head -1 ;;
+    codex) codex --version 2>/dev/null | head -1 ;;
+    pi) pi --version 2>/dev/null | head -1 ;;
+    dsh) dsh --version 2>/dev/null | head -1 ;;
     *) echo "unknown" ;;
   esac
 }
@@ -55,6 +68,7 @@ TASKS="$(echo "$TASKS" | tr ' ' '\n' | sed '/^$/d' | tr '[:lower:]' '[:upper:]' 
 
 HARNESS="${HARNESS:-$(detect_harness)}"
 VERSION="$(detect_version "$HARNESS")"
+[ -n "$VERSION" ] || VERSION="unknown"
 MODEL="${MODEL:-unknown}"
 
 slug() { echo "$1" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9.\n' '-' | sed 's/--*/-/g;s/^-//;s/-$//'; }

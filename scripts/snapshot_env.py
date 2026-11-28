@@ -19,8 +19,9 @@ plugins, toolchain — is recorded with a hash, so a difference between runs is
 visible instead of guessed.
 
 Known harnesses are probed for their config automatically (ZCode, OpenCode,
-Claude Code); any other harness passes --mcp/--plugin explicitly or points
---config at a JSON file it can recognise.
+Claude Code, Codex, pi, DeepSeek Harness); any other harness passes
+--mcp/--plugin explicitly or points --config at a config file it can
+recognise.
 """
 import argparse
 import datetime
@@ -63,6 +64,27 @@ KNOWN = {
         "bin": "claude",
         "skills": [os.path.join(HOME, ".claude", "skills")],
         "agents": [os.path.join(HOME, ".claude", "agents")],
+    },
+    "codex": {
+        "config": os.path.join(HOME, ".codex", "config.toml"),
+        "home": os.path.join(HOME, ".codex"),
+        "bin": "codex",
+        "skills": [os.path.join(HOME, ".codex", "skills")],
+    },
+    "pi": {
+        # pi coding agent: user config lives in the agent dir
+        # (~/.pi/agent/settings.json), skills and extensions are subdirs of it.
+        "config": os.path.join(HOME, ".pi", "agent", "settings.json"),
+        "home": os.path.join(HOME, ".pi", "agent"),
+        "bin": "pi",
+        "skills": [os.path.join(HOME, ".pi", "agent", "skills")],
+    },
+    "dsh": {
+        # DeepSeek Harness: profiles live under $DSH_HOME (default ~/.dsh) and
+        # hold plugins and skills; there is no stable config file name to
+        # probe, so detection is by the directory, version via the binary.
+        "home": os.environ.get("DSH_HOME") or os.path.join(HOME, ".dsh"),
+        "bin": "dsh",
     },
 }
 
@@ -191,6 +213,8 @@ def detect_harness():
             return name
         if probe.get("plist") and os.path.isfile(probe["plist"]):
             return name
+        if probe.get("home") and os.path.isdir(probe["home"]):
+            return name
     return ""
 
 
@@ -216,10 +240,13 @@ def probe_config(path):
     """Extract MCP server names and plugin names from a harness config.
 
     Tolerant: harnesses store these under different keys, so both the known
-    shapes and a plain object of names are accepted. Values are never read
-    into the snapshot — names only.
+    shapes and a plain object of names are accepted. TOML configs (Codex) are
+    handled by probe_config_toml. Values are never read into the snapshot —
+    names only.
     """
     mcp_names, plugin_names = [], []
+    if path.endswith(".toml"):
+        return probe_config_toml(path)
     try:
         with open(path, "r", encoding="utf-8") as f:
             cfg = json.load(f)
@@ -241,6 +268,61 @@ def probe_config(path):
             elif isinstance(p, dict) and p.get("name"):
                 plugin_names.append(str(p["name"]))
     return mcp_names, plugin_names
+
+
+def probe_config_toml(path):
+    """MCP server and plugin names from a TOML config (Codex).
+
+    tomllib is stdlib only from 3.11; older interpreters fall back to reading
+    section headers, which is enough for names. Values are never read —
+    names only.
+    """
+    try:
+        import tomllib
+    except ImportError:
+        return probe_config_toml_regex(path)
+    try:
+        with open(path, "rb") as f:
+            cfg = tomllib.load(f)
+    except (OSError, ValueError):
+        return [], []
+    mcp = cfg.get("mcp_servers", {})
+    mcp_names = sorted(str(k) for k in mcp) if isinstance(mcp, dict) else []
+    plugins = cfg.get("plugins", {})
+    plugin_names = []
+    if isinstance(plugins, dict):
+        for name, val in plugins.items():
+            if isinstance(val, dict) and val.get("enabled") is True:
+                plugin_names.append(str(name))
+    return mcp_names, sorted(plugin_names)
+
+
+def probe_config_toml_regex(path):
+    """Section-header parse of a TOML config for pre-3.11 interpreters.
+
+    Reads `[mcp_servers.<name>]` headers and `[plugins."<name>"]` headers
+    followed by `enabled = true`. Enough for names, nothing more.
+    """
+    mcp_names, plugin_names = [], []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return [], []
+    section = None
+    for line in lines:
+        s = line.strip()
+        if s.startswith("["):
+            m = re.match(r'^\[mcp_servers\.(?:"([^"]+)"|([^\]]+))\]$', s)
+            if m:
+                mcp_names.append(m.group(1) or m.group(2))
+            m = re.match(r'^\[plugins\."([^"]+)"\]$', s)
+            section = m.group(1) if m else None
+            continue
+        if section and s == "enabled = true":
+            plugin_names.append(section)
+            section = None
+    return sorted(set(mcp_names)), sorted(set(plugin_names))
 
 
 def java_line(jdk_major):
