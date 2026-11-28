@@ -10,8 +10,15 @@ build/
 .gradle/
 local.properties
 
-# Run results (генерируются, в репо не храним)
-runs/
+# Run results (генерируются, в репо не храним; README — описание каталога)
+runs/*
+!runs/README.md
+records/
+work/
+tmp/
+
+# Vendored toolchain (scripts/pin-jdk.sh)
+vendor/
 
 # Secrets на всякий случай
 *.jks

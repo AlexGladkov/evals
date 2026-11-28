@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""Snapshot the harness environment of one eval run.
+
+Usage:
+  snapshot_env.py --out <run-dir> --model "<declared model>" \
+      [--harness "<name>"] [--harness-version "<version>"] \
+      [--global-rules <instruction file>] \
+      [--skills-dir <dir> ...] [--agents-dir <dir> ...] \
+      [--exam <exam clone>] [--jdk-major <n>] \
+      [--mcp <name> ...] [--plugin <name[=version]> ...] [--config <json>]
+
+Writes <run-dir>/environment/{global-rules.md,skills.md,subagents.md,harness.md}.
+Stdlib only. MCP servers and plugins are recorded by NAME only: no tokens, no
+URLs with credentials.
+
+Why the snapshot exists: two runs are comparable only when the environment
+matches. Anything that can change model behaviour — rules, skills, subagents,
+plugins, toolchain — is recorded with a hash, so a difference between runs is
+visible instead of guessed.
+
+Known harnesses are probed for their config automatically (ZCode, OpenCode,
+Claude Code); any other harness passes --mcp/--plugin explicitly or points
+--config at a JSON file it can recognise.
+"""
+import argparse
+import datetime
+import glob
+import hashlib
+import json
+import os
+import platform
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+
+# Harness probes: config file, how to read the version, and where the harness
+# keeps its own skills and agents. The last two matter: without them the
+# snapshot reports "none found" while the run actually had skills loaded.
+KNOWN = {
+    "zcode": {
+        "config": os.path.join(HOME, ".zcode", "cli", "config.json"),
+        "plist": "/Applications/ZCode.app/Contents/Info.plist",
+        "bin": "zcode",
+        "skills": [os.path.join(HOME, ".zcode", "skills"),
+                   os.path.join(HOME, ".agents", "skills")],
+        "agents": [os.path.join(HOME, ".zcode", "agents"),
+                   os.path.join(HOME, ".agents", "agents")],
+    },
+    "opencode": {
+        "config": os.path.join(HOME, ".config", "opencode", "opencode.json"),
+        "bin": "opencode",
+        "skills": [os.path.join(HOME, ".config", "opencode", "skill"),
+                   os.path.join(HOME, ".agents", "skills")],
+        "agents": [os.path.join(HOME, ".config", "opencode", "agent"),
+                   os.path.join(HOME, ".agents", "agents")],
+    },
+    "claude": {
+        "config": os.path.join(HOME, ".claude.json"),
+        "bin": "claude",
+        "skills": [os.path.join(HOME, ".claude", "skills")],
+        "agents": [os.path.join(HOME, ".claude", "agents")],
+    },
+}
+
+SDK_CANDIDATES = [
+    os.environ.get("ANDROID_HOME", ""),
+    os.environ.get("ANDROID_SDK_ROOT", ""),
+    os.path.join(HOME, "Library", "Android", "sdk"),
+    os.path.join(HOME, "Android", "Sdk"),
+]
+
+
+def sha12(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()[:12]
+
+
+def run(cmd):
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        return (res.stdout + res.stderr).strip()
+    except OSError:
+        return ""
+
+
+def write(path, text):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    print("wrote", path)
+
+
+def global_rules(env_dir, today, src):
+    if not src:
+        write(os.path.join(env_dir, "global-rules.md"),
+              "# Global rules\n\nNo instruction file given.\n")
+        return
+    src = os.path.expanduser(src)
+    if not os.path.isfile(src):
+        write(os.path.join(env_dir, "global-rules.md"),
+              f"# Global rules\n\nNot found: {src}\n")
+        return
+    with open(src, "r", encoding="utf-8") as f:
+        content = f.read()
+    text = (
+        "# Global rules (snapshot at run start)\n\n"
+        f"- Source: `{src}`\n"
+        f"- SHA-256 (first 12): `{sha12(src)}`\n"
+        f"- Snapshot date: {today}\n\n"
+        "---\n\n"
+        + content
+    )
+    write(os.path.join(env_dir, "global-rules.md"), text)
+
+
+def skill_dirs(args, harness_name):
+    if args.skills_dir:
+        dirs = [os.path.expanduser(d) for d in args.skills_dir]
+    else:
+        probe = KNOWN.get(harness_name.lower(), {})
+        dirs = probe.get("skills") or [
+            os.path.join(HOME, ".agents", "skills"),
+            os.path.join(HOME, ".claude", "skills"),
+        ]
+    return [d for d in dirs if os.path.isdir(d)]
+
+
+def skills(env_dir, dirs):
+    rows = []
+    for base in dirs:
+        for md in sorted(glob.glob(os.path.join(base, "*", "SKILL.md"))):
+            name = os.path.basename(os.path.dirname(md))
+            rows.append((base, name, sha12(md)))
+    lines = [
+        "# Skills (snapshot at run start)",
+        "",
+        "| Skill | Source | SKILL.md hash (12) | Used |",
+        "|---|---|---|---|",
+    ]
+    for base, name, h in rows:
+        lines.append(f"| {name} | `{base}` | {h} | no |")
+    if not rows:
+        lines.append("| (none found) | | | |")
+    lines += ["", "The verifier fills the Used column from the run logs."]
+    write(os.path.join(env_dir, "skills.md"), "\n".join(lines) + "\n")
+
+
+def agent_dirs(args, harness_name):
+    if args.agents_dir:
+        dirs = [os.path.expanduser(d) for d in args.agents_dir]
+    else:
+        probe = KNOWN.get(harness_name.lower(), {})
+        dirs = probe.get("agents") or [
+            os.path.join(HOME, ".agents", "agents"),
+            os.path.join(HOME, ".claude", "agents"),
+        ]
+    return [d for d in dirs if os.path.isdir(d)]
+
+
+def subagents(env_dir, dirs):
+    rows = []
+    for base in dirs:
+        for path in sorted(glob.glob(os.path.join(base, "*.md"))):
+            name = os.path.splitext(os.path.basename(path))[0]
+            with open(path, "r", encoding="utf-8") as f:
+                text = f.read()
+            m = re.search(r"^model:\s*(.+)$", text, re.MULTILINE)
+            model = m.group(1).strip().strip('"') if m else "not set"
+            rows.append((name, model, sha12(path)))
+    lines = [
+        "# Subagents (snapshot at run start)",
+        "",
+        "| Subagent | Model | Hash (12) | Called |",
+        "|---|---|---|---|",
+    ]
+    for name, model, h in rows:
+        lines.append(f"| {name} | {model} | {h} | no |")
+    if not rows:
+        lines.append("| (none found) | | | |")
+    lines += ["", "The verifier fills the Called column from the run logs."]
+    write(os.path.join(env_dir, "subagents.md"), "\n".join(lines) + "\n")
+
+
+def detect_harness():
+    """Name of the first known harness whose config exists on this machine."""
+    for name, probe in KNOWN.items():
+        if probe.get("config") and os.path.isfile(probe["config"]):
+            return name
+        if probe.get("plist") and os.path.isfile(probe["plist"]):
+            return name
+    return ""
+
+
+def harness_version(name):
+    probe = KNOWN.get(name.lower(), {})
+    if probe.get("plist") and os.path.isfile(probe["plist"]):
+        try:
+            with open(probe["plist"], "rb") as f:
+                plist = plistlib.load(f)
+            ver = plist.get("CFBundleShortVersionString", "?")
+            build = plist.get("CFBundleVersion", "?")
+            return f"{ver} (build {build})"
+        except (OSError, plistlib.InvalidFileException):
+            pass
+    if probe.get("bin") and shutil.which(probe["bin"]):
+        out = run([probe["bin"], "--version"])
+        if out:
+            return out.splitlines()[0]
+    return ""
+
+
+def probe_config(path):
+    """Extract MCP server names and plugin names from a harness config.
+
+    Tolerant: harnesses store these under different keys, so both the known
+    shapes and a plain object of names are accepted. Values are never read
+    into the snapshot — names only.
+    """
+    mcp_names, plugin_names = [], []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        return mcp_names, plugin_names
+
+    servers = cfg.get("mcp", {}).get("servers") if isinstance(cfg.get("mcp"), dict) else None
+    servers = servers or cfg.get("mcpServers") or cfg.get("mcp_servers") or {}
+    if isinstance(servers, dict):
+        mcp_names = sorted(str(k) for k in servers)
+
+    plugins = cfg.get("plugins", {}).get("enabledPlugins") if isinstance(cfg.get("plugins"), dict) else None
+    if isinstance(plugins, dict):
+        plugin_names = sorted(str(k).split("@")[0] for k, v in plugins.items() if v is True)
+    elif isinstance(cfg.get("plugins"), list):
+        for p in cfg["plugins"]:
+            if isinstance(p, str):
+                plugin_names.append(p)
+            elif isinstance(p, dict) and p.get("name"):
+                plugin_names.append(str(p["name"]))
+    return mcp_names, plugin_names
+
+
+def java_line(jdk_major):
+    """Report the JDK actually in use and flag a mismatch with the pinned one.
+
+    The JDK major is part of the run conditions: a build that used a different
+    JDK than an earlier run is not comparable with it, so a mismatch is
+    recorded loudly instead of silently.
+    """
+    java_home = os.environ.get("JAVA_HOME", "")
+    if not java_home:
+        return "not set — run scripts/pin-jdk.sh before building"
+    java_bin = os.path.join(java_home, "bin", "java")
+    if not os.path.exists(java_bin):
+        return f"`{java_home}` — no java binary under it"
+    ver_out = run([java_bin, "-version"])
+    first = ver_out.splitlines()[0] if ver_out else ""
+    major = re.sub(r'.*"(\d+)\..*', r"\1", first) if first else ""
+    line = f"`{java_home}` ({first})"
+    if jdk_major and major and major != str(jdk_major):
+        line += f" — MISMATCH: pinned JDK is {jdk_major}, run conditions differ"
+    return line
+
+
+def android_sdk():
+    for sdk in [d for d in SDK_CANDIDATES if d]:
+        if not os.path.isdir(sdk):
+            continue
+        plats = sorted(os.listdir(os.path.join(sdk, "platforms"))) \
+            if os.path.isdir(os.path.join(sdk, "platforms")) else []
+        btools = sorted(os.listdir(os.path.join(sdk, "build-tools"))) \
+            if os.path.isdir(os.path.join(sdk, "build-tools")) else []
+        parts = []
+        if plats:
+            parts.append(f"platforms {', '.join(plats)}")
+        if btools:
+            parts.append(f"build-tools {', '.join(btools)}")
+        return f"`{sdk}`: " + ("; ".join(parts) if parts else "empty")
+    return "not found"
+
+
+def harness_block(env_dir, args, today):
+    name = args.harness or detect_harness() or "unknown"
+    version = args.harness_version or harness_version(name)
+
+    mcp_names, plugin_names = [], []
+    probe = KNOWN.get(name.lower(), {})
+    for cfg in ([probe["config"]] if probe.get("config") else []) + list(args.config):
+        names, plugins = probe_config(os.path.expanduser(cfg))
+        mcp_names += [n for n in names if n not in mcp_names]
+        plugin_names += [p for p in plugins if p not in plugin_names]
+    mcp_names += [n for n in args.mcp if n not in mcp_names]
+    for p in args.plugin:
+        label = p if "=" in p else p
+        if label not in plugin_names:
+            plugin_names.append(label)
+
+    base = ""
+    if args.exam:
+        base = run(["git", "-C", os.path.expanduser(args.exam),
+                    "log", "-1", "--format=%H"]) or "not determined"
+
+    os_ver = f"{platform.system()} {platform.release()} {platform.machine()}"
+    lines = [
+        "# Run environment",
+        "",
+        f"- Snapshot date: {today}",
+        f"- Harness: {name}{' ' + version if version else ''}",
+        f"- Declared session model: {args.model or '(not set)'}",
+        f"- JAVA_HOME: {java_line(args.jdk_major)}",
+        f"- Android SDK: {android_sdk()}",
+        "- MCP servers (names): " + (", ".join(mcp_names) if mcp_names else "none"),
+        "- Plugins (enabled): " + (", ".join(plugin_names) if plugin_names else "none"),
+        f"- OS: {os_ver}",
+    ]
+    if base:
+        lines.append(f"- Exam base commit: `{base}`")
+    lines.append("")
+    write(os.path.join(env_dir, "harness.md"), "\n".join(lines))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--out", required=True, help="run directory to write environment/ into")
+    ap.add_argument("--model", default="", help="declared session model")
+    ap.add_argument("--harness", default="")
+    ap.add_argument("--harness-version", default="")
+    ap.add_argument("--global-rules", default="", help="instruction file snapshot")
+    ap.add_argument("--skills-dir", action="append", default=[])
+    ap.add_argument("--agents-dir", action="append", default=[])
+    ap.add_argument("--exam", default="", help="exam clone, for the base commit")
+    ap.add_argument("--jdk-major", default="", help="pinned JDK major; a mismatch is flagged")
+    ap.add_argument("--config", action="append", default=[],
+                    help="extra harness config JSON to read MCP/plugin names from")
+    ap.add_argument("--mcp", action="append", default=[], help="MCP server name (repeatable)")
+    ap.add_argument("--plugin", action="append", default=[],
+                    help="plugin name[=version] (repeatable)")
+    args = ap.parse_args()
+
+    out = os.path.abspath(os.path.expanduser(args.out))
+    env_dir = os.path.join(out, "environment")
+    os.makedirs(env_dir, exist_ok=True)
+    today = datetime.date.today().isoformat()
+    harness_name = args.harness or detect_harness() or "unknown"
+    global_rules(env_dir, today, args.global_rules)
+    skills(env_dir, skill_dirs(args, harness_name))
+    subagents(env_dir, agent_dirs(args, harness_name))
+    harness_block(env_dir, args, today)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
