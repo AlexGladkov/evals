@@ -224,6 +224,9 @@ for br in $BRANCHES; do
   # gate, and switching branches under a running session is not safe.
   proj="$WORKTREE/source/nicehash"
   rm -rf "$WORKTREE"
+  # The path is still registered in the copy's worktree list after a plain rm;
+  # without prune the next `worktree add` on the same path fails.
+  git -C "$COPY" worktree prune
   git -C "$COPY" worktree add --quiet --detach "$WORKTREE" "$br"
   # A fresh checkout has no local.properties, and Gradle refuses to configure
   # without it.
