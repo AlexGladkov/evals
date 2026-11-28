@@ -54,6 +54,9 @@ KNOWN = {
     },
     "opencode": {
         "config": os.path.join(HOME, ".config", "opencode", "opencode.json"),
+        # home is declared because run.sh's fallback probes it too: both
+        # entry points must accept the same evidence for the same harness.
+        "home": os.path.join(HOME, ".config", "opencode"),
         "bin": "opencode",
         "skills": [os.path.join(HOME, ".config", "opencode", "skills"),
                    os.path.join(HOME, ".agents", "skills")],
@@ -62,6 +65,7 @@ KNOWN = {
     },
     "claude": {
         "config": os.path.join(HOME, ".claude.json"),
+        "home": os.path.join(HOME, ".claude"),
         "bin": "claude",
         "skills": [os.path.join(HOME, ".claude", "skills")],
         "agents": [os.path.join(HOME, ".claude", "agents")],
@@ -267,6 +271,10 @@ def probe_config(path):
         with open(path, "r", encoding="utf-8") as f:
             cfg = json.load(f)
     except (OSError, ValueError):
+        return mcp_names, plugin_names
+    if not isinstance(cfg, dict):
+        # A JSON root that is not an object (null, list, string) has no
+        # servers to name — degrade, not crash.
         return mcp_names, plugin_names
 
     servers = cfg.get("mcp", {}).get("servers") if isinstance(cfg.get("mcp"), dict) else None
