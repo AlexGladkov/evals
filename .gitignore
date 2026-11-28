@@ -10,9 +10,8 @@ build/
 .gradle/
 local.properties
 
-# Run results (генерируются, в репо не храним; README — описание каталога)
-runs/*
-!runs/README.md
+# Run results (генерируются, в репо не храним)
+runs/
 records/
 work/
 tmp/

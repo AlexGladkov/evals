@@ -2,7 +2,7 @@
 """Check a run record: structure per schema, then arithmetic via totals.py.
 
 Usage: check_record.py <run-dir> [<run-dir> ...]
-       check_record.py --all            # from the record/ directory
+       check_record.py --all            # all records/ entries, from the repo root
 
 Two independent checks, both must pass:
   1. Structure — required fields, types, allowed values, patterns, ranges,
@@ -27,6 +27,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parent.parent
 SCHEMA_PATH = HERE.parent / "schema" / "run.schema.json"
 TOTALS_PATH = HERE / "totals.py"
 
@@ -96,7 +97,11 @@ def main():
     schema = json.loads(SCHEMA_PATH.read_text())
     totals = load_totals()
     if args[0] == "--all":
-        roots = sorted(p for p in Path("records").iterdir() if p.is_dir())
+        records = REPO_ROOT / "records"
+        if not records.is_dir():
+            print(f"no records directory: {records}")
+            return 1
+        roots = sorted(p for p in records.iterdir() if p.is_dir())
     else:
         roots = [Path(a) for a in args]
 

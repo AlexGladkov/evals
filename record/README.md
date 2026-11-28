@@ -43,9 +43,9 @@ records/<run-id>/
 пробелов и слэшей. Пример: `2026-11-24-model-x-harness-1.0`.
 
 `run.json` — единственный источник чисел: `tasks/*.json|md` — производные
-файлы, их генерируют из `run.json` (поля `language` и `attempt` блока задачи
-дают имя файла). Руками их не правят: спор о числе решается `run.json` и
-`artifacts/`, а не выжимкой.
+файлы, их собирает проверяющий из `run.json` и отчёта задачи (поля `language`
+и `attempt` блока задачи дают имя файла). Руками их не правят: спор о числе
+решается `run.json` и `artifacts/`, а не выжимкой.
 
 Записи прогонов в репозиторий не коммитятся (это исключено в `.gitignore`);
 здесь живут только формат, схема и подсчёт. Прогон сравнивается с другим
@@ -171,13 +171,16 @@ records/<run-id>/
 
 Обязательные факты по каждой задаче:
 
+Проверяем в копии прогона `work/<run-id>/evals`; база — `fixture.base_commit`
+из записи, а не имя ветки:
+
 ```bash
 # гейт
-git switch <branch> && ./gradlew test assembleDebug
+git -C work/<run-id>/evals switch <branch> && ./gradlew test assembleDebug
 
 # объём и содержание
-git diff --stat main -- <path>
-git diff main --quiet -- <protected-path>   # не тронут ли запрещённый файл
+git -C work/<run-id>/evals diff --stat <base_commit> -- <path>
+git -C work/<run-id>/evals diff <base_commit> --quiet -- <protected-path>   # не тронут ли запрещённый файл
 
 # структурные требования
 grep -rn "<pattern>" <path>
@@ -252,11 +255,12 @@ find app/build/test-results -name "TEST-*.xml" | xargs grep -ho 'tests="[0-9]*"'
 `report.md`, ниже исходного текста, с явной пометкой, что это добавлено
 проверяющим.
 
-### Отчёт задачи от испытуемого (`runs/`)
+### Отчёт задачи от испытуемого
 
-`AGENTS.md` требует от агента отчёт по каждой задаче:
-`runs/<дата>/<модель>/<задача>-<попытка>.md` и `.json`. Это его собственный
-документ до проверки, не проверенная запись. Минимальные поля `.json`:
+`AGENTS.md` требует от агента отчёт по каждой задаче в каталог прогона:
+`work/<run-id>/runs/<задача>.md` и `.json`. Это его собственный документ до
+проверки, не проверенная запись; `scripts/verify.sh` переносит его в
+`records/<run-id>/tasks/`. Минимальные поля `.json`:
 
 | Поле | Что |
 |---|---|

@@ -29,7 +29,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --skip-gate) SKIP_GATE=1; shift ;;
     --model) MODEL="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) RUN_ID="$1"; shift ;;
   esac
@@ -95,7 +95,9 @@ rec["agent_config"]["plugins"] = []
 import subprocess
 def sh(*cmd):
     return subprocess.run(cmd, capture_output=True, text=True).stdout.strip()
-rec["fixture"]["repo"] = root
+# Paths in the record must outlive the run: the copy is deleted after the
+# check, so `repo` names the source clone the copy was made from.
+rec["fixture"]["repo"] = str(pathlib.Path(src).parent.parent)
 rec["fixture"]["base_commit"] = base
 def tree_hash(path):
     out = sh("sh", "-c",
@@ -134,11 +136,19 @@ if env.is_file():
             if version and not rec["harness"]["version_observed"]:
                 rec["harness"]["version_observed"] = version
 
-# Global rules hash for the agent_config block.
+# Global rules hash for the agent_config block. The snapshot is a copy of the
+# examinee's instruction file; its own header names the source path. A snapshot
+# without a source is not rules, and must hash empty — otherwise every run
+# under different rules would claim the same state.
 rules = pathlib.Path(src, "environment", "global-rules.md")
 if rules.is_file():
-    rec["agent_config"]["global_rules_file"] = str(rules)
-    rec["agent_config"]["global_rules_hash"] = sh("sh", "-c", f"shasum -a 256 '{rules}'").split()[0] if rules.stat().st_size else ""
+    text = rules.read_text(encoding="utf-8")
+    m = re.search(r"^- Source: `([^`]+)`", text, re.M)
+    rec["agent_config"]["global_rules_file"] = m.group(1) if m else ""
+    rec["agent_config"]["global_rules_hash"] = (
+        sh("sh", "-c", f"shasum -a 256 '{rules}'").split()[0]
+        if m else ""  # no source recorded -> no hash: nothing to compare
+    )
 
 # Skills and subagents from the snapshot tables: the record must name what was
 # loaded, not a placeholder. `used`/`called` are filled by the verifier from
@@ -168,6 +178,19 @@ for cells in snapshot_rows(pathlib.Path(src, "environment", "subagents.md")):
         "hash": cells[2] if len(cells) > 2 else "",
         "used": False,
     })
+
+# MCP servers and plugins are written into harness.md by snapshot_env.py as
+# one comma-separated line each. The record promises them as lists, so they
+# are parsed here instead of being left empty while the data sits next to it.
+if env.is_file():
+    text = env.read_text(encoding="utf-8")
+    for pat, key in ((r"- MCP servers \(names\): (.+)", "mcp_servers"),
+                     (r"- Plugins \(enabled\): (.+)", "plugins")):
+        m = re.search(pat, text)
+        if m and m.group(1).strip() not in ("none", ""):
+            rec["agent_config"][key] = [
+                p.strip() for p in m.group(1).split(",") if p.strip()
+            ]
 
 rec["model"]["model_discrepancy"] = False
 rec["method"]["measured_by"] = "separate verification session"
@@ -279,6 +302,14 @@ fi
 if [ -d "$SRC/environment" ]; then
   cp -R "$SRC/environment" "$OUT/"
   echo "== environment copied"
+fi
+
+# Task reports: the examinee's own files before the check, copied as they are
+# into tasks/ — the record format names them, so they must exist.
+if [ -d "$SRC/runs" ]; then
+  mkdir -p "$OUT/tasks"
+  cp -R "$SRC/runs/." "$OUT/tasks/"
+  echo "== task reports copied: $OUT/tasks"
 fi
 
 cat <<EOF

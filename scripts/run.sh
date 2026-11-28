@@ -8,6 +8,9 @@
 #   scripts/run.sh C2 --model "<model>"       # one task
 #   scripts/run.sh C2 A3 --model "<model>"    # a list
 #
+#   --rules <file>    instruction file that binds the examinee; snapshotted
+#                     into environment/global-rules.md and hashed in the record
+#
 # This clone is only the source of the copy. The run happens in
 # work/<run-id>/evals: a plain git clone at this clone's HEAD, with origin
 # removed so a stray push has nowhere to go. Steps: create the copy, pin JDK 17,
@@ -36,12 +39,14 @@ detect_version() {
 
 MODEL=""
 HARNESS=""
+RULES_FILE=""
 TASKS=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODEL="${2:-}"; shift 2 ;;
     --harness) HARNESS="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --rules) RULES_FILE="${2:-}"; shift 2 ;;
+    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) TASKS="$TASKS $1"; shift ;;
   esac
@@ -112,9 +117,17 @@ echo "== Android SDK"
 
 echo
 echo "== environment snapshot"
+# RULES_FILE names the instruction file that binds the examinee (the harness's
+# global rules). Without it the snapshot records that no file was given — an
+# unnamed placeholder would hash the same for every run and fake comparability.
+if [ -n "$RULES_FILE" ] && [ ! -f "$RULES_FILE" ]; then
+  echo "error: --rules file not found: $RULES_FILE" >&2
+  exit 1
+fi
 python3 "$HERE/snapshot_env.py" --out "$WORK_DIR" \
   --model "$MODEL" --harness "$HARNESS" --harness-version "$VERSION" \
-  --exam "$EVALS" --jdk-major 17
+  --exam "$EVALS" --jdk-major 17 \
+  ${RULES_FILE:+--global-rules "$RULES_FILE"}
 
 # The prompt is the canonical text from PROMPT.md; only the task line changes.
 TASK_LINE="нужно сделать все задачи C и все A."
@@ -144,5 +157,8 @@ $PROMPT
 
 Итоговый отчёт прогона сохранить в:
   $WORK_DIR/report.md
+
+Отчёт по каждой задаче — в:
+  $WORK_DIR/runs/<задача>.md и <задача>.json
 =========================================
 EOF
