@@ -38,6 +38,20 @@ import sys
 
 HOME = os.path.expanduser("~")
 DSH_HOME_DIR = os.environ.get("DSH_HOME") or os.path.join(HOME, ".dsh")
+DSH_DEFAULT_DIR = os.path.join(HOME, ".dsh")
+
+
+def display_path(path):
+    """dsh display paths follow the ~ contract: the default install is
+    recorded identically on any machine; a custom $DSH_HOME is machine-
+    specific and is recorded as the absolute path it is. The comparison
+    normalises the spelling — "/dsh/" and "/dsh" are the same directory and
+    must give the same record."""
+    if os.path.normpath(path) == os.path.normpath(os.path.join(DSH_DEFAULT_DIR, "skills")):
+        return "~/.dsh/skills"
+    if os.path.normpath(path) == os.path.normpath(DSH_DEFAULT_DIR):
+        return "~/.dsh"
+    return path
 
 # Harness probes: config file, how to read the version, and where the harness
 # keeps its own skills and agents. The last two matter: without them the
@@ -182,7 +196,7 @@ def skills(env_dir, dirs):
         "|---|---|---|---|",
     ]
     for base, name, h in rows:
-        lines.append(f"| {name} | `{base}` | {h} | no |")
+        lines.append(f"| {name} | `{display_path(base)}` | {h} | no |")
     if not rows:
         lines.append("| (none found) | | | |")
     lines += ["", "The verifier fills the Used column from the run logs."]
