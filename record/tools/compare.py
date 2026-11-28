@@ -2,10 +2,11 @@
 """Build a static HTML comparison of the runs in records/.
 
 Reads records/<run-id>/run.json and writes one HTML file: overall, category
-and per-task bar charts plus a summary table. Numbers come only from
-run.json (already verified by record/tools/totals.py) — the graph never
-replaces the record (record/README.md, section 9). A run that is invalid as
-an exam stays on the graph, flagged in the legend and notes.
+and per-task bar charts plus a summary table. Only records that pass the
+canonical validator (record/tools/totals.py) are charted — numbers come from
+run.json, never recomputed or invented here; the graph never replaces the
+record (record/README.md, section 9). A run that is invalid as an exam stays
+on the graph, flagged in the legend, notes and table.
 
 Usage:
   python3 record/tools/compare.py [records-dir] [-o out.html]
@@ -20,7 +21,11 @@ import re
 import sys
 from pathlib import Path
 
-PALETTE = ["#58a6ff", "#bc8cff", "#3fb950", "#f0883e", "#e3b341", "#f85149"]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import totals  # noqa: E402  — canonical record validator, same directory
+
+PALETTE = ["#58a6ff", "#bc8cff", "#3fb950", "#f0883e", "#e3b341", "#f85149",
+           "#db61a2", "#39c5cf"]
 ID_RE = re.compile(r"^([ca])(\d+)$", re.IGNORECASE)
 
 CSS = """
@@ -37,14 +42,15 @@ h2 { font-size:16px; margin:34px 0 14px; color:#c9d1d9; }
 .tasks { display:grid; grid-template-columns:repeat(auto-fill,minmax(225px,1fr)); gap:22px 26px; }
 .block .t { font-size:13px; font-weight:600; margin-bottom:2px; }
 .block .s { font-size:11.5px; color:#8b949e; margin-bottom:8px; min-height:15px; }
-.chart { position:relative; height:130px; border-left:1px solid #21262d; border-bottom:1px solid #30363d; }
+.chart { position:relative; height:130px; margin-top:14px;
+         border-left:1px solid #21262d; border-bottom:1px solid #30363d; }
 .chart .grid { position:absolute; left:0; right:0; height:1px; background:#1c2129; }
 .bars { position:absolute; inset:0; display:flex; align-items:flex-end; }
-.col { flex:1; height:100%; display:flex; flex-direction:column; justify-content:flex-end; align-items:center; }
-.col .v { font-size:11px; color:#c9d1d9; margin-bottom:3px; line-height:1; }
-.col .b { width:100%; border-radius:1px 1px 0 0; }
+.col { position:relative; flex:1; height:100%; }
+.col .v { position:absolute; left:0; right:0; text-align:center; font-size:11px;
+          color:#c9d1d9; margin-bottom:3px; line-height:1; z-index:1; }
+.col .b { position:absolute; bottom:0; left:0; right:0; border-radius:1px 1px 0 0; }
 .cap { font-size:11.5px; color:#8b949e; line-height:1.45; margin-top:6px; }
-.big .chart { height:190px; }
 .big .col .v { font-size:13px; }
 table { border-collapse:collapse; font-size:12.5px; margin:6px 0 0; }
 th, td { padding:6px 10px; border-bottom:1px solid #21262d; text-align:right; white-space:nowrap; }
@@ -80,6 +86,12 @@ def frac(blk):
     return f"{p:g}/{t:g}"
 
 
+def fracs(t):
+    """"мех 8/9 · повед 6/7" for a task block, or "" when nothing to show."""
+    return " · ".join(f"{k} {v}" for k, v in
+                      (("мех", t.get("mech")), ("повед", t.get("beh"))) if v)
+
+
 def fmt(v):
     """91.8 -> "91.8", 100.0 -> "100"; None -> "—"."""
     if v is None:
@@ -94,16 +106,32 @@ def esc(s):
 
 def extract(run_id, data):
     contam = (data.get("method") or {}).get("contamination") or {}
-    valid = contam.get("valid_as_exam")
+    flag = contam.get("valid_as_exam")
+    if flag is None or flag is True:
+        valid = True
+    elif flag is False:
+        valid = False
+    else:
+        # A mis-typed flag must never chart a contaminated run as clean
+        # (README section 9.2): chart it as "not an exam" and say so.
+        valid = False
+        print(f"compare: {run_id}: valid_as_exam is not a boolean ({flag!r}), "
+              "charted as not an exam", file=sys.stderr)
     tasks = {}
     for t in data.get("tasks") or []:
-        tid = t.get("id")
-        if isinstance(tid, str):
-            tasks[tid.upper()] = {
-                "score": num(t.get("score_percent")),
-                "mech": frac(t.get("mechanical")),
-                "beh": frac(t.get("behaviour")),
-            }
+        tid = t.get("id") if isinstance(t, dict) else None
+        if not isinstance(tid, str) or not tid:
+            continue
+        key = tid.upper()
+        if key in tasks:
+            # The same task twice (language/attempt) is a data error: the
+            # chart would show one score while summary counts both.
+            raise ValueError(f"duplicate task id {tid!r}")
+        tasks[key] = {
+            "score": num(t.get("score_percent")),
+            "mech": frac(t.get("mechanical")),
+            "beh": frac(t.get("behaviour")),
+        }
     model = data.get("model") or {}
     harness = data.get("harness") or {}
     summary = data.get("summary") or {}
@@ -111,11 +139,12 @@ def extract(run_id, data):
     version = harness.get("version_declared") or harness.get("version_observed")
     if version:
         label += f" {version}"
+    date = data.get("date")
     return {
         "run_id": run_id,
-        "date": data.get("date") or "",
+        "date": date if isinstance(date, str) else "",
         "label": label,
-        "valid_as_exam": True if valid is None else bool(valid),
+        "valid_as_exam": valid,
         "tasks": tasks,
         "overall": num(summary.get("overall_percent")),
         "coding": num(summary.get("coding_percent")),
@@ -131,42 +160,52 @@ def load_runs(records_dir):
             continue
         try:
             data = json.loads(rf.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as e:
-            print(f"compare: skip {d.name}: cannot read run.json ({e})", file=sys.stderr)
+            run = extract(d.name, data)
+            errs, _unver, _comp = totals.check_run(d)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            print(f"compare: skip {d.name}: malformed run.json "
+                  f"({e.__class__.__name__}: {e})", file=sys.stderr)
             continue
-        runs.append(extract(d.name, data))
+        if errs:
+            # Section 9.1: only totals-verified records are charted; a record
+            # totals.py rejects must not appear as trusted numbers.
+            print(f"compare: skip {d.name}: fails record/tools/totals.py "
+                  f"({errs[0]})", file=sys.stderr)
+            continue
+        runs.append(run)
     runs.sort(key=lambda r: (r["date"], r["run_id"]))
     return runs
 
 
 def col(run, value, title):
-    """One chart column: value label on top of a proportional bar."""
+    """One chart column: a proportional bar with the label anchored to its top."""
     if value is None:
-        return '<div class="col"><div class="v">—</div></div>'
+        return '<div class="col"><div class="v" style="bottom:0">—</div></div>'
     h = max(0.0, min(100.0, float(value)))
-    return (f'<div class="col"><div class="v">{fmt(value)}</div>'
-            f'<div class="b" style="height:{h}%;background:{run["color"]}"'
+    return (f'<div class="col">'
+            f'<div class="v" style="bottom:{h:g}%">{fmt(value)}</div>'
+            f'<div class="b" style="height:{h:g}%;background:{run["color"]}"'
             f' title="{esc(title)}"></div></div>')
 
 
 def chart(runs, getter, titles):
     grid = "".join(f'<div class="grid" style="top:{p}%"></div>' for p in (0, 25, 50, 75))
     cols = "".join(col(r, getter(r), titles(r)) for r in runs)
-    return (f'<div class="chart">{grid}'
-            f'<div class="bars">{cols}</div></div>')
+    return f'<div class="chart">{grid}<div class="bars">{cols}</div></div>'
 
 
-def block(runs, title, getter, titles, cls="block", style=""):
+def block(runs, title, getter, titles, cls="block", style="", caps=None):
     s = f' style="{style}"' if style else ""
+    cap = f'<div class="cap">{"".join(caps)}</div>' if caps else ""
     return (f'<div class="{cls}"{s}><div class="t">{title}</div>'
             f'<div class="s">в порядке прогонов 1 → {len(runs)}</div>'
-            f'{chart(runs, getter, titles)}</div>')
+            f'{chart(runs, getter, titles)}{cap}</div>')
 
 
 def build_html(runs, all_task_ids):
     for i, r in enumerate(runs):
         r["color"] = PALETTE[i % len(PALETTE)]
-    first, last = runs[0]["date"] or "?", runs[-1]["date"] or "?"
+    first, last = esc(runs[0]["date"] or "?"), esc(runs[-1]["date"] or "?")
     subtitle = (f"{len(runs)} прогон(ов), {first} … {last}. Числа — из run.json, "
                 f"уже проверенных record/tools/totals.py; график не заменяет запись.")
 
@@ -215,12 +254,17 @@ def build_html(runs, all_task_ids):
     parts += ["<h2>Задачи</h2>", '<div class="tasks">']
     for tid in sorted(all_task_ids, key=id_key):
         def title_task(r, tid=tid):
-            t = r["tasks"].get(tid) or {}
-            fr = " · ".join(f"{k} {v}" for k, v in (("мех", t.get("mech")),
-                                                    ("повед", t.get("beh"))) if v)
             extra = "" if r["valid_as_exam"] else " · не экзамен"
-            return f'{r["run_id"]}{extra}: {fr or "нет данных"}'
-        parts.append(block(runs, esc(tid), lambda r, tid=tid: (r["tasks"].get(tid) or {}).get("score"), title_task))
+            return f'{r["run_id"]}{extra}: {fracs(r["tasks"].get(tid) or {}) or "нет данных"}'
+        caps = []
+        for r in runs:
+            f = fracs(r["tasks"].get(tid) or {})
+            if f:
+                extra = " · не экзамен" if not r["valid_as_exam"] else ""
+                caps.append(f'{esc(r["run_id"])}{extra}: {esc(f)}<br>')
+        parts.append(block(runs, esc(tid),
+                           lambda r, tid=tid: (r["tasks"].get(tid) or {}).get("score"),
+                           title_task, caps=caps))
     parts.append("</div>")
 
     rows = []
@@ -272,7 +316,11 @@ def main():
 
     all_task_ids = sorted({t for r in runs for t in r["tasks"]}, key=id_key)
     out = Path(args.out) if args.out else records_dir / "comparison.html"
-    out.write_text(build_html(runs, all_task_ids), encoding="utf-8")
+    try:
+        out.write_text(build_html(runs, all_task_ids), encoding="utf-8")
+    except OSError as e:
+        print(f"compare: cannot write {out}: {e}", file=sys.stderr)
+        return 2
     print(f"wrote {out}: {len(runs)} run(s), {len(all_task_ids)} task(s)")
     return 0
 
